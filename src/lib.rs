@@ -749,7 +749,8 @@ pub fn run() -> Result<()> {
                         }
                         continue;
                     } else {
-                        break Err(e);
+                        // The splash and the prompt already say why we stop.
+                        std::process::exit(1);
                     }
                 } else {
                     break Err(e);
@@ -1815,20 +1816,25 @@ pub fn run() -> Result<()> {
         }
     };
 
-    // Mirror the disambiguate push from startup with a Pop so we don't
-    // leave the user's terminal stuck in enhanced-keys mode after
-    // gitoui exits. Best-effort; terminals that ignored the push will
-    // also ignore the pop.
-    let _ = ratatui::crossterm::execute!(
-        std::io::stdout(),
-        ratatui::crossterm::event::PopKeyboardEnhancementFlags,
-    );
-    ratatui::crossterm::execute!(
-        std::io::stdout(),
-        ratatui::crossterm::event::DisableMouseCapture
-    )
-    .unwrap();
-    ratatui::restore();
+    // Undo the terminal setup, only if it happened. Leaving the alternate
+    // screen without having entered it restores whatever cursor position was
+    // saved last, and the following output lands on top of earlier lines.
+    if terminal.is_some() {
+        // Mirror the disambiguate push from startup with a Pop so we don't
+        // leave the user's terminal stuck in enhanced-keys mode after
+        // gitoui exits. Best-effort; terminals that ignored the push will
+        // also ignore the pop.
+        let _ = ratatui::crossterm::execute!(
+            std::io::stdout(),
+            ratatui::crossterm::event::PopKeyboardEnhancementFlags,
+        );
+        ratatui::crossterm::execute!(
+            std::io::stdout(),
+            ratatui::crossterm::event::DisableMouseCapture
+        )
+        .unwrap();
+        ratatui::restore();
+    }
     ret
 }
 
