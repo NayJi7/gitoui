@@ -185,24 +185,6 @@ pub struct PullRequestsView<'a> {
     expanded_check_groups: rustc_hash::FxHashSet<String>,
     files_scroll: usize,
     files_hovered: usize,
-    /// Index of the file the user drilled into within the Files tab.
-    /// `Some(i)` swaps the file list for a full diff view of that
-    /// entry; Esc clears it.
-    files_drilldown: Option<usize>,
-    /// Vertical scroll within the drilled-down file's patch.
-    files_drilldown_scroll: usize,
-    /// SHA of the commit the user drilled into within the Commits
-    /// tab. `Some` swaps the commit list for the commit's full
-    /// message + per-file diff; Esc clears it.
-    commits_drilldown: Option<String>,
-    /// Per-commit detail cache (SHA → fetched payload). First click
-    /// spawns a background fetch; subsequent ones are instant.
-    commit_detail_cache: FxHashMap<String, crate::github::pr::CommitDetail>,
-    /// Set of commit SHAs whose detail fetch is currently in flight
-    ///, drives the "Loading…" placeholder.
-    commit_detail_loading: rustc_hash::FxHashSet<String>,
-    /// Vertical scroll within the drilled-down commit's diff.
-    commits_drilldown_scroll: usize,
     /// Active draft when `mode == Mode::Compose`. Lazily built on
     /// `start_compose_pr` from the current local HEAD; cleared on
     /// cancel or successful submission.
@@ -791,12 +773,6 @@ impl<'a> PullRequestsView<'a> {
             expanded_check_groups: rustc_hash::FxHashSet::default(),
             files_scroll: 0,
             files_hovered: 0,
-            files_drilldown: None,
-            files_drilldown_scroll: 0,
-            commits_drilldown: None,
-            commit_detail_cache: FxHashMap::default(),
-            commit_detail_loading: rustc_hash::FxHashSet::default(),
-            commits_drilldown_scroll: 0,
             compose: None,
             compose_field_rects: Vec::new(),
             branch_picker: None,
@@ -911,8 +887,6 @@ impl<'a> PullRequestsView<'a> {
         self.opened_pr_number = Some(pr_number);
         self.mode = Mode::Detail;
         self.active_tab = Tab::Conversation;
-        self.files_drilldown = None;
-        self.commits_drilldown = None;
         if !self.detail_cache.contains_key(&pr_number) {
             self.spawn_detail_fetch(pr_number);
         }
@@ -934,8 +908,6 @@ impl<'a> PullRequestsView<'a> {
         self.opened_pr_number = Some(pr_number);
         self.mode = Mode::Detail;
         self.active_tab = Tab::Conversation;
-        self.files_drilldown = None;
-        self.commits_drilldown = None;
         if !self.detail_cache.contains_key(&pr_number) {
             self.spawn_detail_fetch(pr_number);
         }
@@ -1419,9 +1391,6 @@ impl<'a> PullRequestsView<'a> {
             ],
             Mode::Compose => vec![],
             Mode::Detail => {
-                if self.files_drilldown.is_some() || self.commits_drilldown.is_some() {
-                    return format!("⌘ {}", "Esc:back");
-                }
                 if self.opened_detail().is_none() {
                     return format!(
                         "⌘ {}",
@@ -1862,18 +1831,7 @@ impl<'a> PullRequestsView<'a> {
 
         match event_with_count.event {
             UserEvent::Cancel | UserEvent::Close => {
-                // Esc inside a drill-down goes back to the file /
-                // commit list first. Only a second Esc exits to the
-                // PR list.
-                if self.files_drilldown.is_some() {
-                    self.files_drilldown = None;
-                    self.files_drilldown_scroll = 0;
-                } else if self.commits_drilldown.is_some() {
-                    self.commits_drilldown = None;
-                    self.commits_drilldown_scroll = 0;
-                } else {
-                    self.back_to_list();
-                }
+                self.back_to_list();
             }
             // Enter on a file or commit row drills into its diff.
             UserEvent::Confirm => self.enter_drilldown(),
@@ -1990,16 +1948,6 @@ impl<'a> PullRequestsView<'a> {
 
     /// Move the per-tab hovered cursor / scroll. Used by ↑↓ + PgUp/Dn.
     fn tab_nav(&mut self, delta: i32) {
-        // While drilled in on a file or commit, ↑↓/PgUp/Dn scroll the
-        // diff content directly, there's no row cursor to track.
-        if self.active_tab == Tab::Files && self.files_drilldown.is_some() {
-            self.files_drilldown_scroll = adjust_scroll(self.files_drilldown_scroll, delta);
-            return;
-        }
-        if self.active_tab == Tab::Commits && self.commits_drilldown.is_some() {
-            self.commits_drilldown_scroll = adjust_scroll(self.commits_drilldown_scroll, delta);
-            return;
-        }
         match self.active_tab {
             Tab::Conversation => {
                 let max = self.conversation_comment_count.saturating_sub(1);
@@ -2025,14 +1973,6 @@ impl<'a> PullRequestsView<'a> {
         // Mouse wheel, doesn't move the per-tab cursor, just pans the
         // visible window (or scrolls the body for the Conversation tab
         // which has no hovered cursor).
-        if self.active_tab == Tab::Files && self.files_drilldown.is_some() {
-            self.files_drilldown_scroll = adjust_scroll(self.files_drilldown_scroll, delta);
-            return;
-        }
-        if self.active_tab == Tab::Commits && self.commits_drilldown.is_some() {
-            self.commits_drilldown_scroll = adjust_scroll(self.commits_drilldown_scroll, delta);
-            return;
-        }
         match self.active_tab {
             Tab::Conversation => {
                 self.conversation_scroll = adjust_scroll(self.conversation_scroll, delta)
@@ -2564,30 +2504,6 @@ impl<'a> PullRequestsView<'a> {
                 Err(e) => tx.send(AppEvent::NotifyError(format!("Reviewers: {}", e))),
             }
         });
-    }
-
-    /// Drill from the Commits tab into a single commit's detail view.
-    /// Cache hit → instant; miss → background fetch with a loading
-    /// placeholder until `on_commit_detail_fetched` swaps it in.
-    pub fn on_commit_detail_fetched(
-        &mut self,
-        sha: String,
-        result: Result<crate::github::pr::CommitDetail, String>,
-    ) {
-        self.commit_detail_loading.remove(&sha);
-        match result {
-            Ok(detail) => {
-                self.commit_detail_cache.insert(sha, detail);
-            }
-            Err(e) => {
-                self.tx
-                    .send(AppEvent::NotifyError(format!("Commit detail: {}", e)));
-                // Drop the drill-down so the user goes back to the list.
-                if self.commits_drilldown.as_deref() == Some(&sha) {
-                    self.commits_drilldown = None;
-                }
-            }
-        }
     }
 
     /// Enter the compose-PR mode. Pre-populates `head` from the
@@ -6043,10 +5959,7 @@ impl<'a> PullRequestsView<'a> {
         // has finished loading, surfacing close / draft / labels /
         // reviewers before we know the PR's state would let the
         // user fire actions against missing data.
-        let manage_spans = if detail.is_some()
-            && self.files_drilldown.is_none()
-            && self.commits_drilldown.is_none()
-        {
+        let manage_spans = if detail.is_some() {
             self.manage_shortcut_spans(detail.as_ref())
         } else {
             Vec::new()
@@ -6554,13 +6467,6 @@ impl<'a> PullRequestsView<'a> {
 
     fn render_tab_commits(&mut self, f: &mut Frame, area: Rect, detail: &PullRequestDetail) {
         let theme = &self.ctx.color_theme;
-        // Drill-down: render the commit's full message + per-file diff
-        // instead of the list. Esc clears `commits_drilldown` and
-        // brings the list back.
-        if let Some(sha) = self.commits_drilldown.clone() {
-            self.render_commit_drilldown(f, area, &sha);
-            return;
-        }
         if detail.commit_list.is_empty() {
             let p = Paragraph::new(Span::styled(
                 "  No commits in this PR.",
@@ -6697,11 +6603,6 @@ impl<'a> PullRequestsView<'a> {
 
     fn render_tab_files(&mut self, f: &mut Frame, area: Rect, detail: &PullRequestDetail) {
         let theme = &self.ctx.color_theme;
-        // Drill-down, replace the list with the file's patch.
-        if let Some(idx) = self.files_drilldown {
-            self.render_file_drilldown(f, area, detail, idx);
-            return;
-        }
         if detail.files.is_empty() {
             let p = Paragraph::new(Span::styled(
                 "  No file changes.",
@@ -6736,267 +6637,6 @@ impl<'a> PullRequestsView<'a> {
                 .add_modifier(Modifier::BOLD),
         );
         f.render_stateful_widget(list, area, &mut state);
-    }
-
-    /// Full-screen commit detail view, modelled on the local
-    /// commit-detail layout: a `┐ ┘` framed header with sha / author
-    /// / date / stats / message body, then the file diffs below.
-    fn render_commit_drilldown(&mut self, f: &mut Frame, area: Rect, sha: &str) {
-        let theme = &self.ctx.color_theme;
-        let Some(commit) = self.commit_detail_cache.get(sha).cloned() else {
-            let p = Paragraph::new(Span::styled(
-                "  Loading commit detail…".to_string(),
-                Style::default().fg(theme.detail_label_fg),
-            ))
-            .wrap(ratatui::widgets::Wrap { trim: false });
-            f.render_widget(p, area);
-            return;
-        };
-
-        // Layout = header card (fixed height) + body (scrollable diff).
-        let header_height = self.commit_header_height(&commit, area.width);
-        let [header_area, body_area] =
-            Layout::vertical([Constraint::Length(header_height), Constraint::Min(0)]).areas(area);
-        self.render_commit_header_card(f, header_area, &commit);
-
-        // Body = files + patches, rendered through the active mode.
-        let diff_mode = self.ctx.ui_config.common.diff_mode;
-        let mut body_lines: Vec<Line<'static>> = Vec::new();
-        if commit.files.is_empty() {
-            body_lines.push(Line::from(Span::styled(
-                "  (no files in this commit)".to_string(),
-                Style::default().fg(theme.detail_label_fg),
-            )));
-        } else {
-            for (i, file) in commit.files.iter().enumerate() {
-                if i > 0 {
-                    body_lines.push(Line::from(""));
-                }
-                body_lines.push(Line::from(diff_file_header_spans(theme, file)));
-                body_lines.push(Line::from(Span::styled(
-                    "─".repeat(body_area.width as usize),
-                    Style::default().fg(theme.divider_fg),
-                )));
-                if let Some(patch) = &file.patch {
-                    let hunks = parse_patch(patch);
-                    let rendered =
-                        render_patch_lines(&hunks, diff_mode, theme, body_area.width as usize);
-                    body_lines.extend(rendered);
-                } else {
-                    body_lines.push(Line::from(Span::styled(
-                        "    (no patch, binary or too large)".to_string(),
-                        Style::default().fg(theme.detail_label_fg),
-                    )));
-                }
-            }
-        }
-        let max_scroll = body_lines.len().saturating_sub(body_area.height as usize);
-        if self.commits_drilldown_scroll > max_scroll {
-            self.commits_drilldown_scroll = max_scroll;
-        }
-        f.render_widget(
-            Paragraph::new(body_lines).scroll((self.commits_drilldown_scroll as u16, 0)),
-            body_area,
-        );
-    }
-
-    /// Pre-compute the header card height, 2 rows of border + body
-    /// rows (sha/author/date/stats line, then the commit message
-    /// split on `\n`). Capped to area.height / 2 so a giant commit
-    /// message never eats the whole screen.
-    fn commit_header_height(&self, commit: &crate::github::pr::CommitDetail, _width: u16) -> u16 {
-        let msg_rows = commit.message.lines().count().max(1) as u16;
-        // 1 meta row + 1 blank separator + msg + 2 border rows.
-        (1 + 1 + msg_rows + 2).min(12)
-    }
-
-    fn render_commit_header_card(
-        &self,
-        f: &mut Frame,
-        area: Rect,
-        commit: &crate::github::pr::CommitDetail,
-    ) {
-        let theme = &self.ctx.color_theme;
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(theme.divider_fg))
-            .title(Line::from(vec![
-                Span::raw(" "),
-                Span::styled(
-                    "Commit".to_string(),
-                    Style::default()
-                        .fg(theme.list_head_fg)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::raw(" "),
-            ]));
-        let inner = block.inner(area);
-        f.render_widget(block, area);
-
-        // Meta row: short SHA + author + date + stats.
-        let short_sha: String = commit.sha.chars().take(7).collect();
-        let meta = Line::from(vec![
-            Span::styled(
-                short_sha,
-                Style::default()
-                    .fg(theme.list_hash_fg)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(" · ", Style::default().fg(theme.detail_label_fg)),
-            Span::styled("by ", Style::default().fg(theme.detail_label_fg)),
-            Span::styled(
-                commit.author.clone(),
-                Style::default().fg(theme.list_name_fg),
-            ),
-            Span::styled(" · ", Style::default().fg(theme.detail_label_fg)),
-            Span::styled(commit.date.clone(), Style::default().fg(theme.list_date_fg)),
-            Span::styled(" · ", Style::default().fg(theme.detail_label_fg)),
-            Span::styled(
-                format!(
-                    "{} file{} · ",
-                    commit.files.len(),
-                    if commit.files.len() == 1 { "" } else { "s" }
-                ),
-                Style::default().fg(theme.detail_label_fg),
-            ),
-            Span::styled(
-                format!("+{}", commit.additions),
-                Style::default().fg(theme.detail_file_change_add_fg),
-            ),
-            Span::raw(" "),
-            Span::styled(
-                format!("-{}", commit.deletions),
-                Style::default().fg(theme.detail_file_change_delete_fg),
-            ),
-        ]);
-
-        let mut lines: Vec<Line<'static>> = vec![meta, Line::from("")];
-        for (i, msg_line) in commit.message.lines().enumerate() {
-            // First line of the commit message is the subject, render
-            // it bold so it pops over the body.
-            let style = if i == 0 {
-                Style::default().fg(theme.fg).add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(theme.fg)
-            };
-            lines.push(Line::from(Span::styled(msg_line.to_string(), style)));
-        }
-        f.render_widget(Paragraph::new(lines), inner);
-    }
-
-    /// Full-screen file diff view, framed header card (status, path,
-    /// stats, "i / total" counter) on top, scrollable diff body
-    /// below. Render mode follows the global `diff_mode` setting so
-    /// it matches the local diff view.
-    fn render_file_drilldown(
-        &mut self,
-        f: &mut Frame,
-        area: Rect,
-        detail: &PullRequestDetail,
-        idx: usize,
-    ) {
-        let theme = &self.ctx.color_theme;
-        let Some(file) = detail.files.get(idx) else {
-            self.files_drilldown = None;
-            return;
-        };
-
-        let [header_area, body_area] =
-            Layout::vertical([Constraint::Length(3), Constraint::Min(0)]).areas(area);
-        self.render_file_header_card(f, header_area, file, idx, detail.files.len());
-
-        let mut body_lines: Vec<Line<'static>> = Vec::new();
-        if let Some(patch) = &file.patch {
-            let diff_mode = self.ctx.ui_config.common.diff_mode;
-            let hunks = parse_patch(patch);
-            body_lines.extend(render_patch_lines(
-                &hunks,
-                diff_mode,
-                theme,
-                body_area.width as usize,
-            ));
-        } else {
-            body_lines.push(Line::from(Span::styled(
-                "    (no patch, binary or too large)".to_string(),
-                Style::default().fg(theme.detail_label_fg),
-            )));
-        }
-        let max_scroll = body_lines.len().saturating_sub(body_area.height as usize);
-        if self.files_drilldown_scroll > max_scroll {
-            self.files_drilldown_scroll = max_scroll;
-        }
-        f.render_widget(
-            Paragraph::new(body_lines).scroll((self.files_drilldown_scroll as u16, 0)),
-            body_area,
-        );
-    }
-
-    fn render_file_header_card(
-        &self,
-        f: &mut Frame,
-        area: Rect,
-        file: &crate::github::pr::PullFile,
-        idx: usize,
-        total: usize,
-    ) {
-        let theme = &self.ctx.color_theme;
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(theme.divider_fg))
-            .title(Line::from(vec![
-                Span::raw(" "),
-                Span::styled(
-                    "File".to_string(),
-                    Style::default()
-                        .fg(theme.list_head_fg)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::raw(" "),
-            ]));
-        let inner = block.inner(area);
-        f.render_widget(block, area);
-
-        // Split the path into directory / basename, basename bold,
-        // directory muted, mirrors how local file views display it.
-        let (dir, name) = match file.filename.rfind('/') {
-            Some(slash) => (&file.filename[..=slash], &file.filename[slash + 1..]),
-            None => ("", file.filename.as_str()),
-        };
-        let (tag, tag_color) = match file.status {
-            FileStatus::Added => ("Added", theme.detail_file_change_add_fg),
-            FileStatus::Modified => ("Modified", theme.detail_file_change_modify_fg),
-            FileStatus::Removed => ("Deleted", theme.detail_file_change_delete_fg),
-            FileStatus::Renamed => ("Renamed", theme.detail_file_change_move_fg),
-            FileStatus::Other => ("Changed", theme.detail_label_fg),
-        };
-        let spans = vec![
-            Span::styled(
-                tag.to_string(),
-                Style::default().fg(tag_color).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(" · ", Style::default().fg(theme.detail_label_fg)),
-            Span::styled(dir.to_string(), Style::default().fg(theme.detail_label_fg)),
-            Span::styled(
-                name.to_string(),
-                Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(" · ", Style::default().fg(theme.detail_label_fg)),
-            Span::styled(
-                format!("+{}", file.additions),
-                Style::default().fg(theme.detail_file_change_add_fg),
-            ),
-            Span::raw(" "),
-            Span::styled(
-                format!("-{}", file.deletions),
-                Style::default().fg(theme.detail_file_change_delete_fg),
-            ),
-            Span::styled(" · ", Style::default().fg(theme.detail_label_fg)),
-            Span::styled(
-                format!("{} of {}", idx + 1, total),
-                Style::default().fg(theme.detail_label_fg),
-            ),
-        ];
-        f.render_widget(Paragraph::new(Line::from(spans)), inner);
     }
 }
 
@@ -8107,454 +7747,6 @@ pub(crate) fn parse_hex_color(hex: &str) -> Option<(u8, u8, u8)> {
     let g = u8::from_str_radix(&h[2..4], 16).ok()?;
     let b = u8::from_str_radix(&h[4..6], 16).ok()?;
     Some((r, g, b))
-}
-
-/// Inline file header for the drill-down view, tag + filename +
-/// `+N -M`, sharing the colour palette of the list rows so they read
-/// the same.
-fn diff_file_header_spans(
-    theme: &crate::color::ColorTheme,
-    f: &crate::github::pr::PullFile,
-) -> Vec<Span<'static>> {
-    let (tag, tag_color) = match f.status {
-        FileStatus::Added => ("A", theme.detail_file_change_add_fg),
-        FileStatus::Modified => ("M", theme.detail_file_change_modify_fg),
-        FileStatus::Removed => ("D", theme.detail_file_change_delete_fg),
-        FileStatus::Renamed => ("R", theme.detail_file_change_move_fg),
-        FileStatus::Other => ("?", theme.detail_label_fg),
-    };
-    vec![
-        Span::raw("  "),
-        Span::styled(
-            tag.to_string(),
-            Style::default().fg(tag_color).add_modifier(Modifier::BOLD),
-        ),
-        Span::raw("  "),
-        Span::styled(
-            f.filename.clone(),
-            Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
-        ),
-        Span::raw("  "),
-        Span::styled(
-            format!("+{}", f.additions),
-            Style::default().fg(theme.detail_file_change_add_fg),
-        ),
-        Span::raw(" "),
-        Span::styled(
-            format!("-{}", f.deletions),
-            Style::default().fg(theme.detail_file_change_delete_fg),
-        ),
-    ]
-}
-
-/// One line inside a parsed unified-diff hunk, kind drives the
-/// per-mode rendering decisions (colour, gutter line numbers,
-/// side-by-side bucketing).
-#[derive(Debug, Clone)]
-enum PatchLineKind {
-    Context,
-    Add,
-    Delete,
-}
-
-#[derive(Debug, Clone)]
-struct PatchLine {
-    kind: PatchLineKind,
-    /// Line content without the leading `+`, `-`, or ` ` marker.
-    text: String,
-}
-
-#[derive(Debug, Clone)]
-struct PatchHunk {
-    old_start: u32,
-    new_start: u32,
-    /// Trailing context text after the second `@@` marker (e.g.,
-    /// function name), surfaced in the enhanced gutter header.
-    header_extra: String,
-    lines: Vec<PatchLine>,
-}
-
-/// Parse a GitHub-style unified diff patch into hunks. Robust to
-/// malformed input: lines that don't fit any pattern get dropped
-/// quietly so the renderer never panics on a weird payload.
-fn parse_patch(patch: &str) -> Vec<PatchHunk> {
-    let mut hunks: Vec<PatchHunk> = Vec::new();
-    for raw_line in patch.lines() {
-        if let Some(rest) = raw_line.strip_prefix("@@") {
-            // Header: `@@ -old_start[,old_count] +new_start[,new_count] @@ extra`
-            let (range_part, extra) = rest
-                .find("@@")
-                .map(|i| (&rest[..i], rest[i + 2..].trim().to_string()))
-                .unwrap_or((rest, String::new()));
-            let mut old_start = 0u32;
-            let mut new_start = 0u32;
-            for token in range_part.split_whitespace() {
-                let (sign, body) = token.split_at(1);
-                let start: u32 = body
-                    .split(',')
-                    .next()
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(0);
-                match sign {
-                    "-" => old_start = start,
-                    "+" => new_start = start,
-                    _ => {}
-                }
-            }
-            hunks.push(PatchHunk {
-                old_start,
-                new_start,
-                header_extra: extra,
-                lines: Vec::new(),
-            });
-            continue;
-        }
-        let Some(hunk) = hunks.last_mut() else {
-            // Lines before the first `@@` (file headers from the
-            // raw patch, "No newline at end of file" markers, etc.)
-            // are not meaningful for the diff body, skip them.
-            continue;
-        };
-        let (kind, text) = match raw_line.chars().next() {
-            Some('+') => (PatchLineKind::Add, raw_line[1..].to_string()),
-            Some('-') => (PatchLineKind::Delete, raw_line[1..].to_string()),
-            Some(' ') => (PatchLineKind::Context, raw_line[1..].to_string()),
-            Some('\\') => continue, // `\ No newline at end of file`
-            _ => continue,
-        };
-        hunk.lines.push(PatchLine { kind, text });
-    }
-    hunks
-}
-
-/// Background colours for the enhanced diff modes, picked to match
-/// the local commit-detail view so PR diffs read the same. Dark and
-/// light themes get distinct values to keep the contrast tasteful.
-struct EnhancedDiffPalette {
-    add_bg: Color,
-    del_bg: Color,
-}
-
-impl EnhancedDiffPalette {
-    fn for_theme(theme: &crate::color::ColorTheme) -> Self {
-        let bg_is_light = match theme.bg {
-            Color::Rgb(r, g, b) => (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32) > 128.0,
-            _ => false,
-        };
-        if bg_is_light {
-            Self {
-                add_bg: Color::Rgb(172, 242, 189),
-                del_bg: Color::Rgb(255, 186, 181),
-            }
-        } else {
-            Self {
-                add_bg: Color::Rgb(32, 68, 45),
-                del_bg: Color::Rgb(68, 35, 40),
-            }
-        }
-    }
-}
-
-/// Render a parsed patch into ratatui lines using the user's active
-/// diff mode. The width is needed to know how much room each side
-/// gets in the side-by-side modes; it's ignored by raw + enhanced.
-fn render_patch_lines(
-    hunks: &[PatchHunk],
-    mode: crate::config::DiffMode,
-    theme: &crate::color::ColorTheme,
-    width: usize,
-) -> Vec<Line<'static>> {
-    match mode {
-        crate::config::DiffMode::Raw => render_patch_raw(hunks, theme),
-        crate::config::DiffMode::Enhanced => render_patch_enhanced(hunks, theme),
-        crate::config::DiffMode::SideBySide => render_patch_split(hunks, theme, width, false),
-        crate::config::DiffMode::SideBySideEnhanced => {
-            render_patch_split(hunks, theme, width, true)
-        }
-    }
-}
-
-/// Raw mode, closest to the unified-diff text on the wire. Each
-/// line keeps its leading marker and is fg-coloured by kind.
-fn render_patch_raw(hunks: &[PatchHunk], theme: &crate::color::ColorTheme) -> Vec<Line<'static>> {
-    let mut out: Vec<Line<'static>> = Vec::new();
-    for hunk in hunks {
-        out.push(Line::from(Span::styled(
-            format!(
-                "@@ -{} +{} @@ {}",
-                hunk.old_start, hunk.new_start, hunk.header_extra
-            ),
-            Style::default()
-                .fg(theme.list_head_fg)
-                .add_modifier(Modifier::BOLD),
-        )));
-        for line in &hunk.lines {
-            let (marker, style) = match line.kind {
-                PatchLineKind::Add => ("+", Style::default().fg(theme.detail_file_change_add_fg)),
-                PatchLineKind::Delete => {
-                    ("-", Style::default().fg(theme.detail_file_change_delete_fg))
-                }
-                PatchLineKind::Context => (" ", Style::default().fg(theme.fg)),
-            };
-            out.push(Line::from(Span::styled(
-                format!("{}{}", marker, line.text),
-                style,
-            )));
-        }
-    }
-    out
-}
-
-/// Enhanced mode, per-side line-number gutter, full-row background
-/// colour for add / del, vertical bar at the left of each diff line
-/// to make the change region pop. Matches the local diff view.
-fn render_patch_enhanced(
-    hunks: &[PatchHunk],
-    theme: &crate::color::ColorTheme,
-) -> Vec<Line<'static>> {
-    let pal = EnhancedDiffPalette::for_theme(theme);
-    let max_lineno = hunks
-        .iter()
-        .map(|h| {
-            let last_old = h.old_start
-                + h.lines
-                    .iter()
-                    .filter(|l| !matches!(l.kind, PatchLineKind::Add))
-                    .count() as u32;
-            let last_new = h.new_start
-                + h.lines
-                    .iter()
-                    .filter(|l| !matches!(l.kind, PatchLineKind::Delete))
-                    .count() as u32;
-            last_old.max(last_new)
-        })
-        .max()
-        .unwrap_or(0);
-    let gutter_width = (max_lineno.to_string().len()).max(2);
-
-    let mut out: Vec<Line<'static>> = Vec::new();
-    for hunk in hunks {
-        // Hunk header, single accent row, no bg fill.
-        out.push(Line::from(Span::styled(
-            format!(
-                " {} @@ -{} +{} @@ {}",
-                " ".repeat(2 * gutter_width + 1),
-                hunk.old_start,
-                hunk.new_start,
-                hunk.header_extra,
-            ),
-            Style::default()
-                .fg(theme.list_head_fg)
-                .add_modifier(Modifier::BOLD),
-        )));
-        let mut old_no = hunk.old_start;
-        let mut new_no = hunk.new_start;
-        for line in &hunk.lines {
-            let (old_label, new_label, bar_color, bg) = match line.kind {
-                PatchLineKind::Add => {
-                    let label = format!("{:>w$}", new_no, w = gutter_width);
-                    new_no += 1;
-                    (
-                        " ".repeat(gutter_width),
-                        label,
-                        theme.detail_file_change_add_fg,
-                        Some(pal.add_bg),
-                    )
-                }
-                PatchLineKind::Delete => {
-                    let label = format!("{:>w$}", old_no, w = gutter_width);
-                    old_no += 1;
-                    (
-                        label,
-                        " ".repeat(gutter_width),
-                        theme.detail_file_change_delete_fg,
-                        Some(pal.del_bg),
-                    )
-                }
-                PatchLineKind::Context => {
-                    let o = format!("{:>w$}", old_no, w = gutter_width);
-                    let n = format!("{:>w$}", new_no, w = gutter_width);
-                    old_no += 1;
-                    new_no += 1;
-                    (o, n, theme.divider_fg, None)
-                }
-            };
-            let base = bg
-                .map(|b| Style::default().bg(b))
-                .unwrap_or_else(Style::default);
-            let gutter_style = base.fg(theme.detail_label_fg);
-            let bar_style = if matches!(line.kind, PatchLineKind::Context) {
-                Style::default().fg(theme.divider_fg)
-            } else {
-                base.fg(bar_color)
-            };
-            let text_style = match line.kind {
-                PatchLineKind::Add => base.fg(theme.fg),
-                PatchLineKind::Delete => base.fg(theme.fg),
-                PatchLineKind::Context => Style::default().fg(theme.fg),
-            };
-            out.push(Line::from(vec![
-                Span::styled(format!(" {} {} ", old_label, new_label), gutter_style),
-                Span::styled("▍".to_string(), bar_style),
-                Span::styled(format!(" {}", line.text), text_style),
-            ]));
-        }
-    }
-    out
-}
-
-/// Side-by-side mode, old version on the left, new on the right,
-/// `│` separator in the middle. Modifications (a Delete followed by
-/// an Add inside the same hunk) zip row-by-row so the changed text
-/// aligns horizontally. `enhanced` adds the per-side bg fill +
-/// line-number gutters to match `SideBySideEnhanced` from the local
-/// diff view.
-fn render_patch_split(
-    hunks: &[PatchHunk],
-    theme: &crate::color::ColorTheme,
-    width: usize,
-    enhanced: bool,
-) -> Vec<Line<'static>> {
-    let pal = EnhancedDiffPalette::for_theme(theme);
-    let max_lineno = hunks
-        .iter()
-        .map(|h| {
-            let last_old = h.old_start
-                + h.lines
-                    .iter()
-                    .filter(|l| !matches!(l.kind, PatchLineKind::Add))
-                    .count() as u32;
-            let last_new = h.new_start
-                + h.lines
-                    .iter()
-                    .filter(|l| !matches!(l.kind, PatchLineKind::Delete))
-                    .count() as u32;
-            last_old.max(last_new)
-        })
-        .max()
-        .unwrap_or(0);
-    let gutter_width = if enhanced {
-        max_lineno.to_string().len().max(2)
-    } else {
-        0
-    };
-    // Total width minus `│` and two spaces around it.
-    let side_width = width.saturating_sub(3) / 2;
-    let text_side_width = side_width.saturating_sub(gutter_width + 2).max(1);
-
-    let mut out: Vec<Line<'static>> = Vec::new();
-    for hunk in hunks {
-        out.push(Line::from(Span::styled(
-            format!(
-                "@@ -{} +{} @@ {}",
-                hunk.old_start, hunk.new_start, hunk.header_extra
-            ),
-            Style::default()
-                .fg(theme.list_head_fg)
-                .add_modifier(Modifier::BOLD),
-        )));
-        // Group consecutive Del/Add runs so we can zip them.
-        let mut i = 0usize;
-        let mut old_no = hunk.old_start;
-        let mut new_no = hunk.new_start;
-        while i < hunk.lines.len() {
-            match hunk.lines[i].kind {
-                PatchLineKind::Context => {
-                    let text = hunk.lines[i].text.clone();
-                    out.push(split_row(
-                        Some((old_no, &text)),
-                        Some((new_no, &text)),
-                        gutter_width,
-                        text_side_width,
-                        enhanced,
-                        None,
-                        None,
-                        theme,
-                    ));
-                    old_no += 1;
-                    new_no += 1;
-                    i += 1;
-                }
-                _ => {
-                    // Collect a run of deletes followed by adds.
-                    let mut dels: Vec<&str> = Vec::new();
-                    let mut adds: Vec<&str> = Vec::new();
-                    while i < hunk.lines.len()
-                        && matches!(hunk.lines[i].kind, PatchLineKind::Delete)
-                    {
-                        dels.push(&hunk.lines[i].text);
-                        i += 1;
-                    }
-                    while i < hunk.lines.len() && matches!(hunk.lines[i].kind, PatchLineKind::Add) {
-                        adds.push(&hunk.lines[i].text);
-                        i += 1;
-                    }
-                    let pair_count = dels.len().max(adds.len());
-                    for k in 0..pair_count {
-                        let left = dels.get(k).map(|t| (old_no + k as u32, *t));
-                        let right = adds.get(k).map(|t| (new_no + k as u32, *t));
-                        out.push(split_row(
-                            left,
-                            right,
-                            gutter_width,
-                            text_side_width,
-                            enhanced,
-                            if enhanced { Some(pal.del_bg) } else { None },
-                            if enhanced { Some(pal.add_bg) } else { None },
-                            theme,
-                        ));
-                    }
-                    old_no += dels.len() as u32;
-                    new_no += adds.len() as u32;
-                }
-            }
-        }
-    }
-    out
-}
-
-#[allow(clippy::too_many_arguments)]
-fn split_row(
-    left: Option<(u32, &str)>,
-    right: Option<(u32, &str)>,
-    gutter_width: usize,
-    text_side_width: usize,
-    enhanced: bool,
-    left_bg: Option<Color>,
-    right_bg: Option<Color>,
-    theme: &crate::color::ColorTheme,
-) -> Line<'static> {
-    let format_side = |side: Option<(u32, &str)>, bg: Option<Color>| -> Vec<Span<'static>> {
-        let base = bg.map(|b| Style::default().bg(b)).unwrap_or_default();
-        let (lineno, text) = side
-            .map(|(n, t)| (format!("{:>w$}", n, w = gutter_width), t.to_string()))
-            .unwrap_or_else(|| (" ".repeat(gutter_width), String::new()));
-        let truncated: String = if crate::text_fit::width(&text) > text_side_width {
-            let cut: String = text
-                .chars()
-                .take(text_side_width.saturating_sub(1))
-                .collect();
-            format!("{}…", cut)
-        } else {
-            format!("{:<w$}", text, w = text_side_width)
-        };
-        if enhanced {
-            vec![
-                Span::styled(format!("{} ", lineno), base.fg(theme.detail_label_fg)),
-                Span::styled(truncated, base.fg(theme.fg)),
-            ]
-        } else {
-            vec![Span::styled(truncated, base.fg(theme.fg))]
-        }
-    };
-    let mut spans: Vec<Span<'static>> = Vec::new();
-    spans.extend(format_side(left, left_bg));
-    spans.push(Span::styled(
-        " │ ".to_string(),
-        Style::default().fg(theme.divider_fg),
-    ));
-    spans.extend(format_side(right, right_bg));
-    Line::from(spans)
 }
 
 /// Recursively walk a parent + its replies (DFS, in render order) and

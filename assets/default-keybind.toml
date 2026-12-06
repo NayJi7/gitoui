@@ -149,6 +149,11 @@ select_head_commit = ["h"]
 terminal = ["t"]
 actions = ["shift-a"]
 
+# Diff page (Enter on a file): switch between the unified and the side-by-side
+# layout. Tab is the refs panel on the commit list, free here.
+[scope.diff]
+toggle_layout = ["tab"]
+
 # Integrated terminal (`t` on the commit list). Every key goes to the shell,
 # except `back` which returns to the graph and leaves the shell running.
 [scope.terminal]
@@ -160,6 +165,8 @@ back = ["ctrl-q"]
 # confirmation dialog for the focused commit.
 [scope.detail]
 revert = ["v"]
+# Right half of the panel: diff of the selected file <-> git actions.
+toggle_panel = ["tab"]
 
 # PR view - actions on the open Pull Request as a whole.
 [scope.pr]

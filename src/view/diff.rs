@@ -557,6 +557,16 @@ impl<'a> DiffView<'a> {
             }
         }
 
+        // `toggle_layout` lives in [scope.diff]: Tab, which the global
+        // keymap gives to the refs panel of the commit list.
+        if let Some("toggle_layout") = self.ctx.keybind.resolve_scoped(&["diff"], key) {
+            if let Some(warning) = self.ctx.toggle_diff_layout() {
+                self.tx.send(warning);
+            }
+            self.needs_rebuild = true;
+            return;
+        }
+
         let event = event_with_count.event;
         let count = event_with_count.count;
 
@@ -1214,11 +1224,30 @@ impl<'a> DiffView<'a> {
         self.build_diff_lines(&dummy_area).len()
     }
 
+    /// The rows this page draws for its diff at `width` columns, in the diff
+    /// mode in use. The commit detail panel shows them as its diff preview,
+    /// so both look the same.
+    /// The preview cannot expand the unchanged lines, so it leaves out the
+    /// `show more` buttons (the `N lines unchanged` rows stay).
+    pub fn preview_lines(&mut self, width: u16) -> Vec<Line<'static>> {
+        self.expand_buttons.clear();
+        let lines = self.build_diff_lines(&Rect::new(0, 0, width, 1));
+        let buttons: std::collections::HashSet<usize> =
+            self.expand_buttons.iter().map(|b| b.line_idx).collect();
+        self.expand_buttons.clear();
+        lines
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| !buttons.contains(i))
+            .map(|(_, line)| line)
+            .collect()
+    }
+
     fn build_diff_lines(&mut self, diff_area: &Rect) -> Vec<Line<'static>> {
         // Reset hunk row tracking, populated per-mode (currently only Raw
         // tracks precisely; the other modes can be wired up later).
         self.hunk_spans.clear();
-        match self.ctx.ui_config.common.diff_mode {
+        match self.ctx.diff_mode() {
             DiffMode::Raw => self.build_raw_diff_lines(diff_area),
             DiffMode::Enhanced => self.build_base_lines(diff_area.width),
             DiffMode::SideBySide => self.build_sbs_diff_lines(diff_area),
@@ -2807,37 +2836,67 @@ impl<'a> DiffView<'a> {
         }
     }
 
+    /// Footer hint for the keys that move to the previous / next file of
+    /// the commit, with the keys the user bound: `-/+:prev/next-file` in
+    /// the middle of the list, only the one that applies at either end.
+    fn file_cycle_hint(&self) -> String {
+        if self.all_file_paths.is_empty() {
+            return String::new();
+        }
+        let is_staged = self.title.contains("(staged)");
+        let current = self
+            .title
+            .strip_prefix("Diff (staged): ")
+            .or_else(|| self.title.strip_prefix("Diff (unstaged): "))
+            .or_else(|| self.title.strip_prefix("Diff: "))
+            .unwrap_or("");
+        let position = if self.commit_hash.is_empty() {
+            self.all_file_paths
+                .iter()
+                .position(|(p, s)| p == current && *s == is_staged)
+        } else {
+            self.all_file_paths.iter().position(|(p, _)| p == current)
+        };
+        let Some(idx) = position else {
+            return String::new();
+        };
+        let kb = &self.ctx.keybind;
+        let prev = Some(kb.primary_global_key(UserEvent::CycleFilePrev))
+            .filter(|k| idx > 0 && !k.is_empty());
+        let next = Some(kb.primary_global_key(UserEvent::CycleFileNext))
+            .filter(|k| idx + 1 < self.all_file_paths.len() && !k.is_empty());
+        match (prev, next) {
+            (Some(p), Some(n)) => format!("{p}/{n}:prev/next-file"),
+            (Some(p), None) => format!("{p}:prev-file"),
+            (None, Some(n)) => format!("{n}:next-file"),
+            (None, None) => String::new(),
+        }
+    }
+
     pub fn footer_hint(&self) -> String {
+        let layout_key = self
+            .ctx
+            .keybind
+            .primary_scoped_key(&["diff"], "toggle_layout");
+        let layout_hint = if layout_key.is_empty() {
+            String::new()
+        } else if self.ctx.diff_mode().is_side_by_side() {
+            format!("{layout_key}:unified")
+        } else {
+            format!("{layout_key}:split")
+        };
+        let file_hint = self.file_cycle_hint();
+
         let mut parts = Vec::new();
         if !self.expand_buttons.is_empty() {
             parts.push("⇆:buttons");
             parts.push("↵:expand");
         }
-        if !self.all_file_paths.is_empty() {
-            let is_staged = self.title.contains("(staged)");
-            let current = self
-                .title
-                .strip_prefix("Diff (staged): ")
-                .or_else(|| self.title.strip_prefix("Diff (unstaged): "))
-                .or_else(|| self.title.strip_prefix("Diff: "))
-                .unwrap_or("");
-
-            let position = if self.commit_hash.is_empty() {
-                self.all_file_paths
-                    .iter()
-                    .position(|(p, s)| p == current && *s == is_staged)
-            } else {
-                self.all_file_paths.iter().position(|(p, _)| p == current)
-            };
-
-            if let Some(idx) = position {
-                if idx > 0 {
-                    parts.push("-:prev-file");
-                }
-                if idx + 1 < self.all_file_paths.len() {
-                    parts.push("+:next-file");
-                }
-            }
+        if !layout_hint.is_empty() {
+            parts.push(&layout_hint);
+        }
+        if !file_hint.is_empty() {
+            parts.push(&file_hint);
         }
         parts.push("f:search");
         parts.push("b:blame");

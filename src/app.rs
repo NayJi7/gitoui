@@ -99,6 +99,8 @@ impl Clone for AppContext {
                 self.bg_full_load_in_progress
                     .load(std::sync::atomic::Ordering::Acquire),
             ),
+            live_diff_mode: self.live_diff_mode.clone(),
+            live_detail_panel: self.live_detail_panel.clone(),
         }
     }
 }
@@ -165,6 +167,60 @@ pub struct AppContext {
     /// holds a clone, so we can't mutate the inner directly.
     /// Atomic interior mutability sidesteps that.
     pub bg_full_load_in_progress: std::sync::atomic::AtomicBool,
+    /// The diff mode in use. It starts as `ui_config.common.diff_mode` and
+    /// the diff views flip its layout at runtime (unified <-> side by side).
+    /// Shared by every copy of the context (`Rc`), so a view holding an older
+    /// copy follows too. Read it through `diff_mode()`, and save the config
+    /// with `ui_config_to_save()` so the stored value is the one in use.
+    pub live_diff_mode: Rc<std::cell::Cell<crate::config::DiffMode>>,
+    /// What the right half of the commit detail panel shows, shared and
+    /// saved the same way as `live_diff_mode`.
+    pub live_detail_panel: Rc<std::cell::Cell<crate::config::DetailPanel>>,
+}
+
+impl AppContext {
+    pub fn diff_mode(&self) -> crate::config::DiffMode {
+        self.live_diff_mode.get()
+    }
+
+    /// Switch the diff between unified and side by side, for every view, and
+    /// keep the choice in the config file. Returns a warning when it could
+    /// not be saved; the switch itself says nothing.
+    pub fn toggle_diff_layout(&self) -> Option<crate::event::AppEvent> {
+        self.live_diff_mode.set(self.diff_mode().toggled_layout());
+        crate::config::save(&self.core_config, &self.ui_config_to_save())
+            .err()
+            .map(|e| {
+                crate::event::AppEvent::NotifyWarn(format!(
+                    "Diff layout not saved to the config: {e}"
+                ))
+            })
+    }
+
+    pub fn detail_panel(&self) -> crate::config::DetailPanel {
+        self.live_detail_panel.get()
+    }
+
+    /// Switch the right half of the commit detail panel between the diff of
+    /// the selected file and the git actions, and keep the choice in the
+    /// config file. Returns a warning when it could not be saved.
+    pub fn toggle_detail_panel(&self) -> Option<crate::event::AppEvent> {
+        self.live_detail_panel.set(self.detail_panel().toggled());
+        crate::config::save(&self.core_config, &self.ui_config_to_save())
+            .err()
+            .map(|e| {
+                crate::event::AppEvent::NotifyWarn(format!("Panel not saved to the config: {e}"))
+            })
+    }
+
+    /// `ui_config` with the values switched at runtime (diff mode, detail
+    /// panel), for `config::save`.
+    pub fn ui_config_to_save(&self) -> UiConfig {
+        let mut ui = self.ui_config.clone();
+        ui.common.diff_mode = self.diff_mode();
+        ui.detail.panel = self.detail_panel();
+        ui
+    }
 }
 
 impl Default for AppContext {
@@ -192,6 +248,8 @@ impl Default for AppContext {
             repo_path: std::path::PathBuf::new(),
             graph_huge_repo_warning: false,
             bg_full_load_in_progress: std::sync::atomic::AtomicBool::new(false),
+            live_diff_mode: Rc::new(std::cell::Cell::new(crate::config::DiffMode::default())),
+            live_detail_panel: Rc::new(std::cell::Cell::new(crate::config::DetailPanel::default())),
         }
     }
 }
@@ -2261,11 +2319,6 @@ impl App<'_> {
                             },
                         ));
                     }
-                    AppEvent::PrCommitDetailFetched { sha, result } => {
-                        if let View::PullRequests(ref mut view) = self.view {
-                            view.on_commit_detail_fetched(sha, result);
-                        }
-                    }
                     AppEvent::PrCreated { number } => {
                         if let View::PullRequests(ref mut view) = self.view {
                             view.on_pr_created(number);
@@ -3790,7 +3843,19 @@ impl App<'_> {
                         .diff_footer_hint()
                         .unwrap_or_else(|| format!("⌘ {}", g(UserEvent::FullCopy, "copy-path"))),
                     View::Detail(_) => format!(
-                        "⌘ ⇆:prev/next▕▏{}▕▏{}▕▏{}▕▏{}",
+                        "⌘ ⇆:prev/next▕▏{}{}▕▏{}▕▏{}▕▏{}",
+                        {
+                            let key = kb.primary_scoped_key(&["detail"], "toggle_panel");
+                            match (key.is_empty(), self.ctx.detail_panel()) {
+                                (true, _) => String::new(),
+                                (false, crate::config::DetailPanel::Diff) => {
+                                    format!("{key}:actions▕▏")
+                                }
+                                (false, crate::config::DetailPanel::Actions) => {
+                                    format!("{key}:diff▕▏")
+                                }
+                            }
+                        },
                         g(UserEvent::FileHistory, "history"),
                         g(UserEvent::FullCopy, "msg"),
                         g(UserEvent::ShortCopy, "hash"),
@@ -6721,6 +6786,9 @@ impl<'a> App<'a> {
             // persisting + saving, visible flicker, but the change
             // actually takes effect.
             let order_changed = old_core.option.order != core.option.order;
+            // Same for the branches shown: they decide what `git log` walks.
+            let branches_changed =
+                old_core.option.local_branches_only != core.option.local_branches_only;
             let protocol_changed = old_core.option.graph_renderer != core.option.graph_renderer;
             // Toggling `graph_enabled` swaps the calc_graph backend
             // (real topology walk ↔ cheap calc_colors_only stub).
@@ -6732,7 +6800,8 @@ impl<'a> App<'a> {
             // rebuilds the GraphImageManager so the column is
             // either pristine real-graph or properly tinted
             // colour-only.
-            let needs_refresh = order_changed || protocol_changed || graph_enabled_changed;
+            let needs_refresh =
+                order_changed || branches_changed || protocol_changed || graph_enabled_changed;
 
             self.view = view.take_before_view();
             let github_avatars = core.github_avatars();
@@ -6748,6 +6817,8 @@ impl<'a> App<'a> {
             ctx.graph_color_set =
                 crate::color::build_graph_color_set(&ctx.color_theme, &ctx.graph_config.color);
             ctx.ui_config = ui.clone();
+            ctx.live_diff_mode.set(ui.common.diff_mode);
+            ctx.live_detail_panel.set(ui.detail.panel);
             ctx.github_auth_state = github_auth_state.clone();
             if auth_changed || github_avatars_changed {
                 ctx.avatar_manager

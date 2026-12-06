@@ -23,9 +23,32 @@ pub struct CommitDetailState {
     last_selected_file: usize,
     avatar_row: Option<u16>,
     pending_avatar_delete_row: Option<u16>,
+    /// First visible row of the diff preview, and its bounds from the last
+    /// render (the preview is drawn only when the panel shows the diff).
+    diff_scroll: usize,
+    diff_max_scroll: usize,
+    diff_height: usize,
 }
 
 impl CommitDetailState {
+    /// Scroll the diff preview by `delta` rows (negative = up).
+    pub fn scroll_diff(&mut self, delta: isize) {
+        self.diff_scroll = self
+            .diff_scroll
+            .saturating_add_signed(delta)
+            .min(self.diff_max_scroll);
+    }
+
+    /// Rows of the diff preview, for page and half-page scrolling.
+    pub fn diff_height(&self) -> usize {
+        self.diff_height.max(1)
+    }
+
+    /// Back to the top of the diff preview (another file or commit).
+    pub fn reset_diff_scroll(&mut self) {
+        self.diff_scroll = 0;
+    }
+
     pub fn drain_pending_avatar_delete(&mut self) -> Option<u16> {
         self.pending_avatar_delete_row.take()
     }
@@ -112,6 +135,19 @@ pub struct CommitDetail<'a> {
     /// surfaces as `· PR #n` next to the panel title so the user
     /// always sees the originating context.
     pr_origin: Option<u64>,
+    /// When set, the right half shows this diff instead of the git actions.
+    diff_preview: Option<DiffPreview<'a>>,
+    /// The right half shows a diff: the left one only takes the width its
+    /// contents need, and the diff gets the rest.
+    diff_layout: bool,
+}
+
+/// The diff of the selected file, for the right half of the panel.
+pub struct DiffPreview<'a> {
+    pub path: &'a str,
+    /// The rows of the diff as the diff page draws them, or why there is
+    /// none (binary file, git error).
+    pub diff: Result<&'a [Line<'static>], &'a str>,
 }
 
 impl<'a> CommitDetail<'a> {
@@ -132,7 +168,23 @@ impl<'a> CommitDetail<'a> {
             is_head_commit,
             graph_color: None,
             pr_origin: None,
+            diff_preview: None,
+            diff_layout: false,
         }
+    }
+
+    /// Show the diff of the selected file in the right half.
+    pub fn with_diff_preview(mut self, preview: Option<DiffPreview<'a>>) -> Self {
+        self.diff_layout |= preview.is_some();
+        self.diff_preview = preview;
+        self
+    }
+
+    /// Lay the panel out for a diff in the right half, even without one to
+    /// show yet (the mouse maths of the detail view use it).
+    pub fn with_diff_layout(mut self, diff_layout: bool) -> Self {
+        self.diff_layout = diff_layout;
+        self
     }
 
     /// The lane color the commit list gives this commit's branch labels.
@@ -205,9 +257,7 @@ impl StatefulWidget for CommitDetail<'_> {
     type State = CommitDetailState;
 
     fn render(self, area: Rect, buf: &mut Buffer, state: &mut Self::State) {
-        let [content_area, action_bar_area] =
-            Layout::horizontal([Constraint::Percentage(60), Constraint::Percentage(40)])
-                .areas(area);
+        let [content_area, action_bar_area] = self.columns(area);
 
         // Left panel: top border forms the horizontal separator
         let content_block = Block::default()
@@ -307,7 +357,11 @@ impl StatefulWidget for CommitDetail<'_> {
             // Avatar scrolled out of view, schedule row-scoped deletion
             state.pending_avatar_delete_row = state.avatar_row.take();
         }
-        self.render_action_bar(action_bar_area, buf, state);
+        if self.diff_preview.is_some() {
+            self.render_diff_panel(action_bar_area, buf, state);
+        } else {
+            self.render_action_bar(action_bar_area, buf, state);
+        }
     }
 }
 
@@ -315,19 +369,70 @@ impl StatefulWidget for CommitDetail<'_> {
 const LABEL_WIDTH: u16 = 12;
 use crate::text_fit::{wrap_line, VALUE_PADDING};
 
-/// Width of the value column when the panel is drawn in `area`. The detail
-/// view needs it to find the rows of the file list for the mouse.
-pub fn value_column_width(area: Rect) -> u16 {
-    let [content_area, _] =
-        Layout::horizontal([Constraint::Percentage(60), Constraint::Percentage(40)]).areas(area);
-    content_area.width.saturating_sub(LABEL_WIDTH)
-}
+/// Narrowest left half next to a diff, so a short commit does not squeeze
+/// its labels and values against the border.
+const MIN_LEFT_WIDTH_BESIDE_DIFF: u16 = 50;
 
 impl CommitDetail<'_> {
+    /// The left half (commit details) and the right half (diff or git
+    /// actions) of the panel drawn in `area`. Beside the git actions the
+    /// split stays 60/40. Beside a diff the left half takes the width its
+    /// contents need, at most those 60%, and the diff gets the rest.
+    pub fn columns(&self, area: Rect) -> [Rect; 2] {
+        let sixty = (area.width as u32 * 60 / 100) as u16;
+        if !self.diff_layout {
+            return Layout::horizontal([Constraint::Percentage(60), Constraint::Percentage(40)])
+                .areas(area);
+        }
+        let needed = LABEL_WIDTH as usize + self.natural_value_width() + 1;
+        let left = (needed.min(u16::MAX as usize) as u16)
+            .max(MIN_LEFT_WIDTH_BESIDE_DIFF)
+            .min(sixty);
+        Layout::horizontal([Constraint::Length(left), Constraint::Min(0)]).areas(area)
+    }
+
+    /// Width the value column needs to show every value on one row (the
+    /// body keeps its own line breaks).
+    fn natural_value_width(&self) -> usize {
+        let line_width = |l: &Line<'_>| l.width();
+        let avatar_enabled = self.ctx.avatar_manager.lock().unwrap().is_enabled();
+        let author_prefix: &'static str = if avatar_enabled { "   " } else { "" };
+        let mut lines = vec![
+            self.author_line(author_prefix),
+            self.author_date_line(),
+            self.committer_line(),
+            self.committer_date_line(),
+            self.sha_line(),
+            Line::from(self.commit.commit_message.as_str()),
+        ];
+        if has_parent(self.commit) {
+            lines.push(self.parents_line());
+        }
+        if has_refs(self.refs) {
+            lines.push(self.refs_line());
+        }
+        let body = self
+            .commit
+            .body
+            .lines()
+            .map(crate::text_fit::width)
+            .max()
+            .unwrap_or(0);
+        lines
+            .iter()
+            .chain(self.changes_lines(usize::MAX / 2).iter())
+            .map(line_width)
+            .max()
+            .unwrap_or(0)
+            .max(body)
+            + VALUE_PADDING
+    }
+
     /// The row of the value column where the list of changed files starts,
     /// for a panel drawn in `area` (the mouse maps a click to a file with it).
     pub fn changes_start_in(&self, area: Rect) -> usize {
-        self.contents(value_column_width(area)).2
+        let [left, _] = self.columns(area);
+        self.contents(left.width.saturating_sub(LABEL_WIDTH)).2
     }
 
     fn render_labels_paragraph(&self, lines: Vec<Line>, area: Rect, buf: &mut Buffer) {
@@ -372,6 +477,76 @@ impl CommitDetail<'_> {
             return true;
         }
         false
+    }
+
+    /// Right half: the diff of the selected file, under the same kind of
+    /// centered title as the git actions.
+    fn render_diff_panel(&self, area: Rect, buf: &mut Buffer, state: &mut CommitDetailState) {
+        let Some(preview) = &self.diff_preview else {
+            return;
+        };
+        let theme = &self.ctx.color_theme;
+        let block = Block::default()
+            .borders(Borders::TOP | Borders::LEFT)
+            .style(Style::default().fg(theme.divider_fg));
+        let inner = block.inner(area);
+        block.render(area, buf);
+
+        let [title_area, underline_area, _spacer_area, body_area] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(0),
+        ])
+        .areas(inner);
+
+        // "Diff · <file name>", the name cut with an ellipsis when narrow.
+        let name = preview.path.rsplit('/').next().unwrap_or(preview.path);
+        let title = crate::text_fit::ellipsize_end(
+            &format!("Diff · {name}"),
+            title_area.width.saturating_sub(2) as usize,
+        );
+        let title_len = crate::text_fit::width(&title) as u16;
+        let title_left = title_area.width.saturating_sub(title_len) / 2;
+        Paragraph::new(Line::from(vec![
+            Span::raw(" ".repeat(title_left as usize)),
+            Span::styled(
+                title,
+                Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
+            ),
+        ]))
+        .render(title_area, buf);
+        let underline_len = (title_len as usize).saturating_sub(4).max(3);
+        let underline_left = underline_area.width.saturating_sub(underline_len as u16) / 2;
+        Paragraph::new(Line::from(vec![
+            Span::raw(" ".repeat(underline_left as usize)),
+            Span::styled(
+                "─".repeat(underline_len),
+                Style::default().fg(theme.divider_fg),
+            ),
+        ]))
+        .render(underline_area, buf);
+
+        let body = Block::default()
+            .padding(Padding::new(1, 0, 0, 0))
+            .inner(body_area);
+        let lines = match preview.diff {
+            Ok([]) => vec![Line::styled(
+                "No changes to show",
+                Style::default().fg(theme.detail_label_fg),
+            )],
+            Ok(rows) => rows.to_vec(),
+            Err(why) => vec![Line::styled(
+                why.to_string(),
+                Style::default().fg(theme.detail_label_fg),
+            )],
+        };
+        state.diff_height = body.height as usize;
+        state.diff_max_scroll = lines.len().saturating_sub(body.height as usize);
+        state.diff_scroll = state.diff_scroll.min(state.diff_max_scroll);
+        Paragraph::new(lines)
+            .scroll((state.diff_scroll.min(u16::MAX as usize) as u16, 0))
+            .render(body, buf);
     }
 
     fn render_action_bar(&self, area: Rect, buf: &mut Buffer, state: &CommitDetailState) {

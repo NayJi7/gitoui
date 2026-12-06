@@ -19,7 +19,7 @@ fn bg_stream_graph_covers_every_commit() {
     }
     let order = git::SortCommit::Chronological;
 
-    let bg_repo = git::Repository::load(path, order, None).expect("bg load");
+    let bg_repo = git::Repository::load(path, order, None, git::RefScope::All).expect("bg load");
     let bg_graph = graph::calc_graph_colors_only(&bg_repo);
 
     let total = bg_repo.commit_count();
@@ -78,7 +78,7 @@ fn count_isolated_dot_commits() {
         return;
     }
     let order = git::SortCommit::Chronological;
-    let bg_repo = git::Repository::load(path, order, None).expect("bg load");
+    let bg_repo = git::Repository::load(path, order, None, git::RefScope::All).expect("bg load");
     let bg_graph = graph::calc_graph_colors_only(&bg_repo);
     let n_commits = bg_repo.commit_count();
 
@@ -164,7 +164,7 @@ fn dump_isolated_row_image() {
         return;
     }
     let order = git::SortCommit::Chronological;
-    let bg_repo = git::Repository::load(path, order, None).expect("bg load");
+    let bg_repo = git::Repository::load(path, order, None, git::RefScope::All).expect("bg load");
     let bg_graph = graph::calc_graph_colors_only(&bg_repo);
     let target_hash = bg_repo
         .all_commits()
@@ -337,7 +337,7 @@ fn deep_commit_renders_with_edges_after_replace() {
         return;
     }
     let order = git::SortCommit::Chronological;
-    let bg_repo = git::Repository::load(path, order, None).expect("bg load");
+    let bg_repo = git::Repository::load(path, order, None, git::RefScope::All).expect("bg load");
     let bg_graph = graph::calc_graph_colors_only(&bg_repo);
 
     // Pick a deep commit (index 600).
@@ -383,7 +383,8 @@ fn replace_graph_renders_bg_streamed_commits() {
     let order = git::SortCommit::Chronological;
 
     // fg: small slice
-    let fg_repo = git::Repository::load(path, order, Some(50)).expect("fg load");
+    let fg_repo =
+        git::Repository::load(path, order, Some(50), git::RefScope::All).expect("fg load");
     let fg_graph = graph::calc_graph(&fg_repo);
     let color_theme = color::ColorTheme::default();
     let graph_color_set =
@@ -399,7 +400,7 @@ fn replace_graph_renders_bg_streamed_commits() {
     );
 
     // bg: full history
-    let bg_repo = git::Repository::load(path, order, None).expect("bg load");
+    let bg_repo = git::Repository::load(path, order, None, git::RefScope::All).expect("bg load");
     let bg_graph = graph::calc_graph_colors_only(&bg_repo);
 
     // Pick a bg-only commit (one beyond the fg's 50-commit slice).

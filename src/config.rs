@@ -275,6 +275,10 @@ pub struct CoreOptionConfig {
     /// entirely.
     #[default = 50_000]
     pub huge_repo_threshold: usize,
+    /// Show the local branches only: the remote-tracking branches get no
+    /// label, and commits only they reach are not listed.
+    #[default = false]
+    pub local_branches_only: bool,
     #[default = "Tokyo Night"]
     pub theme: String,
     #[default = "base16-ocean.dark"]
@@ -467,6 +471,43 @@ pub enum DiffMode {
     SideBySideEnhanced,
 }
 
+impl DiffMode {
+    /// The same mode in the other layout: unified <-> side by side, keeping
+    /// the Raw or Enhanced styling.
+    pub fn toggled_layout(self) -> Self {
+        match self {
+            DiffMode::Raw => DiffMode::SideBySide,
+            DiffMode::SideBySide => DiffMode::Raw,
+            DiffMode::Enhanced => DiffMode::SideBySideEnhanced,
+            DiffMode::SideBySideEnhanced => DiffMode::Enhanced,
+        }
+    }
+
+    pub fn is_side_by_side(self) -> bool {
+        matches!(self, DiffMode::SideBySide | DiffMode::SideBySideEnhanced)
+    }
+}
+
+/// What the right half of the commit detail panel shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum DetailPanel {
+    /// The diff of the selected file, updated as the selection moves.
+    #[default]
+    Diff,
+    /// The list of git actions on the commit.
+    Actions,
+}
+
+impl DetailPanel {
+    pub fn toggled(self) -> Self {
+        match self {
+            DetailPanel::Diff => DetailPanel::Actions,
+            DetailPanel::Actions => DetailPanel::Diff,
+        }
+    }
+}
+
 /// Layout for the merge-conflict editor opened with `a` on an unmerged file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -613,6 +654,9 @@ pub struct UiDetailConfig {
     #[garde(skip)]
     #[default = true]
     pub date_local: bool,
+    #[garde(skip)]
+    #[default(DetailPanel::Diff)]
+    pub panel: DetailPanel,
 }
 
 #[optional(derives = [Deserialize])]
@@ -750,6 +794,12 @@ impl CoreConfig {
     }
     pub fn set_default_branch(&mut self, name: Option<String>) {
         self.option.default_branch = name.filter(|s| !s.is_empty());
+    }
+    pub fn local_branches_only(&self) -> bool {
+        self.option.local_branches_only
+    }
+    pub fn set_local_branches_only(&mut self, local_only: bool) {
+        self.option.local_branches_only = local_only;
     }
     pub fn github_avatars(&self) -> bool {
         self.option.github_avatars
@@ -899,6 +949,15 @@ fn save_to(path: &Path, core: &CoreConfig, ui: &UiConfig) -> std::result::Result
 
     set_nested_string(
         &mut doc,
+        &["ui", "detail", "panel"],
+        match ui.detail.panel {
+            DetailPanel::Diff => "diff",
+            DetailPanel::Actions => "actions",
+        },
+    );
+
+    set_nested_string(
+        &mut doc,
         &["ui", "common", "conflict_view"],
         match ui.common.conflict_view {
             ConflictViewMode::ThreePane => "three-pane",
@@ -979,6 +1038,12 @@ fn save_to(path: &Path, core: &CoreConfig, ui: &UiConfig) -> std::result::Result
         &mut doc,
         &["core", "option", "github_avatars"],
         core.option.github_avatars,
+    );
+
+    set_nested_bool(
+        &mut doc,
+        &["core", "option", "local_branches_only"],
+        core.option.local_branches_only,
     );
 
     set_nested_bool(
@@ -1315,6 +1380,25 @@ impl ConfigDiagnostic {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn diff_layout_toggle_keeps_the_styling() {
+        for mode in [
+            DiffMode::Raw,
+            DiffMode::Enhanced,
+            DiffMode::SideBySide,
+            DiffMode::SideBySideEnhanced,
+        ] {
+            let other = mode.toggled_layout();
+            assert_ne!(mode.is_side_by_side(), other.is_side_by_side());
+            assert_eq!(other.toggled_layout(), mode);
+        }
+        assert_eq!(
+            DiffMode::Enhanced.toggled_layout(),
+            DiffMode::SideBySideEnhanced
+        );
+        assert_eq!(DiffMode::Raw.toggled_layout(), DiffMode::SideBySide);
+    }
+
     use super::*;
 
     #[test]

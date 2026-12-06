@@ -454,6 +454,7 @@ pub fn run() -> Result<()> {
     struct BgStreamKey {
         path: std::path::PathBuf,
         sort: git::SortCommit,
+        scope: git::RefScope,
         head_hash: Option<String>,
     }
     let bg_load_started_for: std::sync::Arc<std::sync::Mutex<Option<BgStreamKey>>> =
@@ -573,6 +574,7 @@ pub fn run() -> Result<()> {
         core_config.option.graph_renderer = Some(graph_renderer);
         let image_protocol = graph_renderer.to_image_protocol();
         let order = args.order.or(core_config.option.order).into();
+        let ref_scope = git::RefScope::from_local_only(core_config.option.local_branches_only);
 
         // Second pre-reset gate: the top-of-loop check couldn't see
         // the sort order (config wasn't loaded yet). If the new sort
@@ -586,7 +588,9 @@ pub fn run() -> Result<()> {
         // finish.
         {
             let guard = bg_load_started_for.lock().unwrap();
-            let sort_changed = guard.as_ref().is_some_and(|k| k.sort != order);
+            let sort_changed = guard
+                .as_ref()
+                .is_some_and(|k| k.sort != order || k.scope != ref_scope);
             drop(guard);
             if sort_changed {
                 bg_load_finished.store(false, std::sync::atomic::Ordering::Release);
@@ -657,6 +661,8 @@ pub fn run() -> Result<()> {
             .default_branch
             .clone()
             .unwrap_or_else(|| git_default_branch.clone());
+        let diff_mode = ui_config.common.diff_mode;
+        let detail_panel = ui_config.detail.panel;
         let mut ctx = Rc::new(app::AppContext {
             keybind,
             core_config,
@@ -685,6 +691,8 @@ pub fn run() -> Result<()> {
             bg_full_load_in_progress: std::sync::atomic::AtomicBool::new(
                 !bg_load_finished.load(std::sync::atomic::Ordering::Acquire),
             ),
+            live_diff_mode: Rc::new(std::cell::Cell::new(diff_mode)),
+            live_detail_panel: Rc::new(std::cell::Cell::new(detail_panel)),
         });
 
         // If we were launched from a sub-directory of a repo, jump up to
@@ -705,7 +713,7 @@ pub fn run() -> Result<()> {
         // for future use.
         // Bg streaming via AppendCommits now feeds the live list
         // directly; no Repository swap to consume.
-        let repository = match git::Repository::load(Path::new("."), order, max_count) {
+        let repository = match git::Repository::load(Path::new("."), order, max_count, ref_scope) {
             Ok(repo) => repo,
             Err(e) if terminal.is_none() => {
                 let err_str = e.to_string().to_lowercase();
@@ -829,6 +837,7 @@ pub fn run() -> Result<()> {
         let new_key = BgStreamKey {
             path: current_repo_path.clone(),
             sort: order,
+            scope: ref_scope,
             head_hash: current_head_hash,
         };
         {
@@ -902,7 +911,7 @@ pub fn run() -> Result<()> {
                     // would allocate parents_map + children_map +
                     // commit_map on every single commit (the OOM
                     // cause on rust-lang/rust at ~332k commits).
-                    let (mut ref_map, _head) = git::load_refs(&repo_path_for_bg);
+                    let (mut ref_map, _head) = git::load_refs(&repo_path_for_bg, ref_scope);
                     let stash_ref_map = git::load_stashes_as_refs(&repo_path_for_bg);
                     git::merge_ref_maps(&mut ref_map, stash_ref_map);
 
@@ -973,8 +982,12 @@ pub fn run() -> Result<()> {
                         .iter()
                         .filter_map(|s| s.parent_commit_hashes.first().cloned())
                         .collect();
-                    let cache_key =
-                        git::cache::CacheKey::compute(&repo_path_for_bg, order, &stash_parents);
+                    let cache_key = git::cache::CacheKey::compute(
+                        &repo_path_for_bg,
+                        order,
+                        &stash_parents,
+                        ref_scope,
+                    );
                     let stream_reader_opt = cache_key
                         .as_ref()
                         .and_then(|key| git::cache::open_stream_for(&repo_path_for_bg, key));
@@ -1373,6 +1386,7 @@ pub fn run() -> Result<()> {
                             order,
                             &head_for_bg,
                             &stashes_for_bg,
+                            ref_scope,
                             |commit| {
                                 // Ship to the cache-writer thread
                                 // FIRST so the clone + send is
@@ -1553,9 +1567,11 @@ pub fn run() -> Result<()> {
                                 all.push(c);
                             }
                             if !all.is_empty() {
-                                if let Ok(bg_repo) =
-                                    git::Repository::from_cached_summaries(&repo_path_for_bg, all)
-                                {
+                                if let Ok(bg_repo) = git::Repository::from_cached_summaries(
+                                    &repo_path_for_bg,
+                                    all,
+                                    ref_scope,
+                                ) {
                                     let g = crate::graph::calc_graph(&bg_repo);
                                     sender.send(event::AppEvent::ReplaceGraph {
                                         gen: bg_gen,

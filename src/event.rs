@@ -439,13 +439,6 @@ pub enum AppEvent {
         all_users: Vec<String>,
         currently_requested: Vec<String>,
     },
-    /// A background fetch of a single commit's full detail completed.
-    /// The PR view stores it under its SHA and renders the drill-down
-    /// page if the user is still pointed at it.
-    PrCommitDetailFetched {
-        sha: String,
-        result: Result<crate::github::pr::CommitDetail, String>,
-    },
     /// Open the existing CommitDetail view (`View::Detail`) for a PR
     /// commit. The app `git fetches` the PR ref first if the commit
     /// isn't already locally available, then transitions. The PR
