@@ -1276,6 +1276,8 @@ pub enum UserEvent {
     // Diff view file cycling
     CycleFileNext,
     CycleFilePrev,
+    /// Diff views: unified <-> side by side.
+    DiffLayoutToggle,
     // Branch upstream
     SetUpstream,
     // Abort in-progress rebase/merge/cherry-pick
@@ -1397,6 +1399,7 @@ impl<'de> Deserialize<'de> for UserEvent {
                         "copy_stash_hash" => Ok(UserEvent::CopyStashHash),
                         "cycle_file_next" => Ok(UserEvent::CycleFileNext),
                         "cycle_file_prev" => Ok(UserEvent::CycleFilePrev),
+                        "diff_layout_toggle" => Ok(UserEvent::DiffLayoutToggle),
                         "set_upstream" => Ok(UserEvent::SetUpstream),
                         "abort_operation" => Ok(UserEvent::AbortOperation),
                         "amend_commit" => Ok(UserEvent::AmendCommit),

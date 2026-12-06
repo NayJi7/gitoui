@@ -110,6 +110,8 @@ copy_stash_hash = ["ctrl-o"]
 # Diff view file cycling (replaces left/right arrows which are used for button navigation)
 cycle_file_next = ["+"]
 cycle_file_prev = ["-"]
+# Diff views: switch between the unified and the side-by-side layout.
+diff_layout_toggle = ["|"]
 
 # Abort in-progress rebase/merge/cherry-pick
 abort_operation = ["ctrl-a"]

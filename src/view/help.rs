@@ -823,6 +823,11 @@ fn sections(kb: &KeyBinds) -> Vec<HelpSection> {
                     "Cycle to the next file in the commit",
                 ),
                 sg(kb, UserEvent::CycleFilePrev, "Cycle to the previous file"),
+                sg(
+                    kb,
+                    UserEvent::DiffLayoutToggle,
+                    "Switch between unified and side by side",
+                ),
                 sg(kb, UserEvent::Refresh, "Refresh"),
                 lit("", ""),
                 lit("Search", ""),
@@ -995,6 +1000,11 @@ fn sections(kb: &KeyBinds) -> Vec<HelpSection> {
                     "Switch tab (Conversation / Files / Commits / References)",
                 ),
                 lit("↵", "Drill into focused file or commit row"),
+                sg(
+                    kb,
+                    UserEvent::DiffLayoutToggle,
+                    "In a diff: unified / side by side",
+                ),
                 lit("Esc", "Back (drilldown → list → close)"),
                 ss(kb, &["pr"], "reload", "Reload PR"),
                 ss(kb, &["pr"], "open_in_browser", "Open PR in browser"),

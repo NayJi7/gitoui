@@ -661,6 +661,7 @@ pub fn run() -> Result<()> {
             .default_branch
             .clone()
             .unwrap_or_else(|| git_default_branch.clone());
+        let diff_mode = ui_config.common.diff_mode;
         let mut ctx = Rc::new(app::AppContext {
             keybind,
             core_config,
@@ -689,6 +690,7 @@ pub fn run() -> Result<()> {
             bg_full_load_in_progress: std::sync::atomic::AtomicBool::new(
                 !bg_load_finished.load(std::sync::atomic::Ordering::Acquire),
             ),
+            live_diff_mode: Rc::new(std::cell::Cell::new(diff_mode)),
         });
 
         // If we were launched from a sub-directory of a repo, jump up to

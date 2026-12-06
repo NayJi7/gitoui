@@ -262,7 +262,7 @@ impl<'a> ListView<'a> {
                         let ctx = Rc::make_mut(&mut self.ctx);
                         ctx.core_config.search.ignore_case = ignore_case;
                         ctx.core_config.search.fuzzy = fuzzy;
-                        let _ = save(&ctx.core_config, &ctx.ui_config);
+                        let _ = save(&ctx.core_config, &ctx.ui_config_to_save());
                     }
                     self.update_matched_message();
                 }
@@ -271,7 +271,7 @@ impl<'a> ListView<'a> {
                         let ctx = Rc::make_mut(&mut self.ctx);
                         ctx.core_config.search.ignore_case = ignore_case;
                         ctx.core_config.search.fuzzy = fuzzy;
-                        let _ = save(&ctx.core_config, &ctx.ui_config);
+                        let _ = save(&ctx.core_config, &ctx.ui_config_to_save());
                     }
                     self.update_matched_message();
                 }
@@ -291,7 +291,7 @@ impl<'a> ListView<'a> {
                         ctx.core_config.search.ignore_case = ignore_case;
                         ctx.core_config.search.fuzzy = fuzzy;
                         ctx.core_config.search.regex = regex;
-                        let _ = save(&ctx.core_config, &ctx.ui_config);
+                        let _ = save(&ctx.core_config, &ctx.ui_config_to_save());
                     }
                     self.update_matched_message();
                 }

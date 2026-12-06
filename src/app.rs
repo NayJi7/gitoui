@@ -99,6 +99,7 @@ impl Clone for AppContext {
                 self.bg_full_load_in_progress
                     .load(std::sync::atomic::Ordering::Acquire),
             ),
+            live_diff_mode: self.live_diff_mode.clone(),
         }
     }
 }
@@ -165,6 +166,43 @@ pub struct AppContext {
     /// holds a clone, so we can't mutate the inner directly.
     /// Atomic interior mutability sidesteps that.
     pub bg_full_load_in_progress: std::sync::atomic::AtomicBool,
+    /// The diff mode in use. It starts as `ui_config.common.diff_mode` and
+    /// the diff views flip its layout at runtime (unified <-> side by side).
+    /// Shared by every copy of the context (`Rc`), so a view holding an older
+    /// copy follows too. Read it through `diff_mode()`, and save the config
+    /// with `ui_config_to_save()` so the stored value is the one in use.
+    pub live_diff_mode: Rc<std::cell::Cell<crate::config::DiffMode>>,
+}
+
+impl AppContext {
+    pub fn diff_mode(&self) -> crate::config::DiffMode {
+        self.live_diff_mode.get()
+    }
+
+    /// Switch the diff between unified and side by side, for every view, and
+    /// keep the choice in the config file. Returns the footer message.
+    pub fn toggle_diff_layout(&self) -> crate::event::AppEvent {
+        let mode = self.diff_mode().toggled_layout();
+        self.live_diff_mode.set(mode);
+        let layout = if mode.is_side_by_side() {
+            "side by side"
+        } else {
+            "unified"
+        };
+        match crate::config::save(&self.core_config, &self.ui_config_to_save()) {
+            Ok(()) => crate::event::AppEvent::NotifyInfo(format!("Diff: {layout}")),
+            Err(e) => crate::event::AppEvent::NotifyWarn(format!(
+                "Diff: {layout} (not saved to the config: {e})"
+            )),
+        }
+    }
+
+    /// `ui_config` with the diff mode in use, for `config::save`.
+    pub fn ui_config_to_save(&self) -> UiConfig {
+        let mut ui = self.ui_config.clone();
+        ui.common.diff_mode = self.diff_mode();
+        ui
+    }
 }
 
 impl Default for AppContext {
@@ -192,6 +230,7 @@ impl Default for AppContext {
             repo_path: std::path::PathBuf::new(),
             graph_huge_repo_warning: false,
             bg_full_load_in_progress: std::sync::atomic::AtomicBool::new(false),
+            live_diff_mode: Rc::new(std::cell::Cell::new(crate::config::DiffMode::default())),
         }
     }
 }
@@ -6752,6 +6791,7 @@ impl<'a> App<'a> {
             ctx.graph_color_set =
                 crate::color::build_graph_color_set(&ctx.color_theme, &ctx.graph_config.color);
             ctx.ui_config = ui.clone();
+            ctx.live_diff_mode.set(ui.common.diff_mode);
             ctx.github_auth_state = github_auth_state.clone();
             if auth_changed || github_avatars_changed {
                 ctx.avatar_manager
