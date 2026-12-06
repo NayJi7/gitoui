@@ -51,6 +51,7 @@ diagnostic at boot.
 | `date_time_format`  | enum (default `ddmmyyyy_hhmm`)            | One of: `ddmmyyyy_hhmm`, `ddmmyyyy`, `mmddyyyy_hhmm`, `yyyymmdd_hhmm`, `iso`, `yyyymmdd_hhmm_dash`. |
 | `date_time_local`   | bool / `true`                             | Convert commit times to your local zone. |
 | `huge_repo_threshold` | usize / `50_000`                        | Commit-count cap above which gitoui auto-disables the graph column at startup. On very large repos (kernel, rust-lang/rust, chromium, ...) the inline-image pipeline can struggle to keep up: lag, freezes, render glitches. When the live `git rev-list --count HEAD` exceeds this value, `[ui.list] graph_enabled` is forced to `false` at launch and the Configuration view's `Graph Enabled` row shows a red warning in its Details panel. The user can still toggle the graph back on from that view. Set to `0` to disable the auto-disable entirely. |
+| `local_branches_only` | bool / `false`                          | Show your local branches only. Remote-tracking branches (`origin/...`) get no label, and commits that only they lead to are not listed. Tags and stashes stay. Also the `Branches` row of the Configuration view. |
 
 ## `[core.search]`
 

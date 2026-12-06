@@ -39,26 +39,28 @@ use crate::{
 //   6  Resolve Mode
 //   7  Rebase Mode
 //   8  Order
-//   9  Initial Selection
-//  10  Mouse
-//  11  Select Mode         <- SELECT_MODE_INDEX (grayed when Mouse = Off)
-//  12  Date Format
-//  13  Git Name            <- TEXT_EDIT_START_INDEX
-//  14  Git Email
-//  15  Default Branch
-//  16  GitHub Auth         <- GITHUB_AUTH_INDEX
-//  17  Github Avatars      <- GITHUB_AVATARS_INDEX
-const CONFIG_ITEM_COUNT: usize = 18;
+//   9  Branches            <- BRANCHES_INDEX (all / local only, reloads the app)
+//  10  Initial Selection
+//  11  Mouse
+//  12  Select Mode         <- SELECT_MODE_INDEX (grayed when Mouse = Off)
+//  13  Date Format
+//  14  Git Name            <- TEXT_EDIT_START_INDEX
+//  15  Git Email
+//  16  Default Branch
+//  17  GitHub Auth         <- GITHUB_AUTH_INDEX
+//  18  Github Avatars      <- GITHUB_AVATARS_INDEX
+const CONFIG_ITEM_COUNT: usize = 19;
 const RENDERER_INDEX: usize = 1;
 const GRAPH_ENABLED_INDEX: usize = 2;
 const GRAPH_STYLE_INDEX: usize = 3;
 const GRAPH_WIDTH_INDEX: usize = 4;
-const MOUSE_INDEX: usize = 10;
-const SELECT_MODE_INDEX: usize = 11;
-const DATE_FORMAT_INDEX: usize = 12;
-const TEXT_EDIT_START_INDEX: usize = 13;
-const GITHUB_AUTH_INDEX: usize = 16;
-const GITHUB_AVATARS_INDEX: usize = 17;
+const BRANCHES_INDEX: usize = 9;
+const MOUSE_INDEX: usize = 11;
+const SELECT_MODE_INDEX: usize = 12;
+const DATE_FORMAT_INDEX: usize = 13;
+const TEXT_EDIT_START_INDEX: usize = 14;
+const GITHUB_AUTH_INDEX: usize = 17;
+const GITHUB_AVATARS_INDEX: usize = 18;
 const CONFIG_ITEM_INDENT: &str = " ";
 
 /// When a change made in this page takes effect. EVERY row has one, decided in
@@ -108,15 +110,16 @@ const ROW_APPLIES: [ApplyWhen; CONFIG_ITEM_COUNT] = [
     ApplyWhen::OnClose,    //  6 Resolve Mode
     ApplyWhen::OnClose,    //  7 Rebase Mode
     ApplyWhen::OnClose,    //  8 Order (reloads the app)
-    ApplyWhen::NextLaunch, //  9 Initial Select (read once at startup)
-    ApplyWhen::Live,       // 10 Mouse (the page uses it)
-    ApplyWhen::Live,       // 11 Select Mode (tried right on the page)
-    ApplyWhen::OnClose,    // 12 Date Format
-    ApplyWhen::OnClose,    // 13 Git Name
-    ApplyWhen::OnClose,    // 14 Git Email
-    ApplyWhen::OnClose,    // 15 Default Branch
-    ApplyWhen::OnClose,    // 16 GitHub Auth (state handed over when leaving)
-    ApplyWhen::OnClose,    // 17 Github Avatars
+    ApplyWhen::OnClose,    //  9 Branches (reloads the app)
+    ApplyWhen::NextLaunch, // 10 Initial Select (read once at startup)
+    ApplyWhen::Live,       // 11 Mouse (the page uses it)
+    ApplyWhen::Live,       // 12 Select Mode (tried right on the page)
+    ApplyWhen::OnClose,    // 13 Date Format
+    ApplyWhen::OnClose,    // 14 Git Name
+    ApplyWhen::OnClose,    // 15 Git Email
+    ApplyWhen::OnClose,    // 16 Default Branch
+    ApplyWhen::OnClose,    // 17 GitHub Auth (state handed over when leaving)
+    ApplyWhen::OnClose,    // 18 Github Avatars
 ];
 
 /// The line under a row's description that says when it takes effect.
@@ -208,6 +211,7 @@ impl<'a> ConfigView<'a> {
             conflict_view_display(self.ui_config.common.conflict_view),
             rebase_view_display(self.ui_config.common.rebase_view),
             commit_order_display(self.core_config.order()),
+            branches_display(self.core_config.local_branches_only()),
             initial_selection_display(self.core_config.initial_selection()),
             mouse_display(self.ui_config.common.mouse_enabled),
             selection_mode_display(self.core_config.selection_mode()),
@@ -246,6 +250,7 @@ impl<'a> ConfigView<'a> {
             "Resolve Mode",
             "Rebase Mode",
             "Order",
+            "Branches",
             "Initial Select",
             "Mouse",
             "Select Mode",
@@ -534,9 +539,9 @@ impl<'a> ConfigView<'a> {
 
     fn start_text_edit(&mut self) {
         let current_value = match self.selected {
-            13 => self.core_config.user_name().unwrap_or("").to_string(),
-            14 => self.core_config.user_email().unwrap_or("").to_string(),
-            15 => self.core_config.default_branch().unwrap_or("").to_string(),
+            14 => self.core_config.user_name().unwrap_or("").to_string(),
+            15 => self.core_config.user_email().unwrap_or("").to_string(),
+            16 => self.core_config.default_branch().unwrap_or("").to_string(),
             _ => return,
         };
         self.editing_text = true;
@@ -715,9 +720,9 @@ impl<'a> ConfigView<'a> {
             Some(self.editing_value.clone())
         };
         match self.selected {
-            13 => self.core_config.set_user_name(value),
-            14 => self.core_config.set_user_email(value),
-            15 => self.core_config.set_default_branch(value),
+            14 => self.core_config.set_user_name(value),
+            15 => self.core_config.set_user_email(value),
+            16 => self.core_config.set_default_branch(value),
             _ => {}
         }
         if let Err(e) = save(&self.core_config, &self.ui_config) {
@@ -829,8 +834,12 @@ impl<'a> ConfigView<'a> {
                 };
                 self.core_config.set_order(prev);
             }
-            9 => {
-                // Initial Selection (was index 8, now 9)
+            BRANCHES_INDEX => {
+                let local = self.core_config.local_branches_only();
+                self.core_config.set_local_branches_only(!local);
+            }
+            10 => {
+                // Initial Selection
                 let prev = match self.core_config.initial_selection() {
                     InitialSelection::Latest => InitialSelection::Head,
                     InitialSelection::Head => InitialSelection::Latest,
@@ -962,8 +971,12 @@ impl<'a> ConfigView<'a> {
                 };
                 self.core_config.set_order(next);
             }
-            9 => {
-                // Initial Selection (was index 8, now 9)
+            BRANCHES_INDEX => {
+                let local = self.core_config.local_branches_only();
+                self.core_config.set_local_branches_only(!local);
+            }
+            10 => {
+                // Initial Selection
                 let next = match self.core_config.initial_selection() {
                     InitialSelection::Latest => InitialSelection::Head,
                     InitialSelection::Head => InitialSelection::Latest,
@@ -1147,6 +1160,11 @@ impl<'a> ConfigView<'a> {
             (
                 "Order",
                 commit_order_display(self.core_config.order()),
+                false,
+            ),
+            (
+                "Branches",
+                branches_display(self.core_config.local_branches_only()),
                 false,
             ),
             (
@@ -1398,6 +1416,7 @@ impl<'a> ConfigView<'a> {
             conflict_view_description(self.ui_config.common.conflict_view),
             rebase_view_description(self.ui_config.common.rebase_view),
             "How commits are ordered in the list.\n\nChrono shows commits in date order (newest first). Topo (topological) walks parents before children, branches stay grouped, like `git log --topo-order`.".into(),
+            "Which branches the commit list shows.\n\nAll shows your local branches and the remote ones (origin/...). Local only hides the remote branches: they get no label, and commits that only they lead to are not listed. Tags and stashes stay.".into(),
             "Which commit is focused when gitoui starts.\n\nLatest selects the newest commit at the top of the list. HEAD selects whatever commit HEAD points to.\n\nWill update at next launch of gitoui.".into(),
             "Enable mouse support for clicking and scrolling.".into(),
             "What Ctrl + drag selects and copies, in any view.\n\nClassic: everything under the drag, like a terminal does, frames and the panel next door included.\nSmart: only the text of the panel the drag started in, never its frame or the panels around it.\n\nA drag that does not start inside a framed panel selects like Classic. Needs the mouse On.".into(),
@@ -2041,6 +2060,14 @@ fn initial_selection_display(sel: InitialSelection) -> String {
     match sel {
         InitialSelection::Latest => "Latest".to_string(),
         InitialSelection::Head => "HEAD".to_string(),
+    }
+}
+
+fn branches_display(local_only: bool) -> String {
+    if local_only {
+        "Local only".to_string()
+    } else {
+        "All".to_string()
     }
 }
 

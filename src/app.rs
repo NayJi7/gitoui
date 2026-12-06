@@ -6721,6 +6721,9 @@ impl<'a> App<'a> {
             // persisting + saving, visible flicker, but the change
             // actually takes effect.
             let order_changed = old_core.option.order != core.option.order;
+            // Same for the branches shown: they decide what `git log` walks.
+            let branches_changed =
+                old_core.option.local_branches_only != core.option.local_branches_only;
             let protocol_changed = old_core.option.graph_renderer != core.option.graph_renderer;
             // Toggling `graph_enabled` swaps the calc_graph backend
             // (real topology walk ↔ cheap calc_colors_only stub).
@@ -6732,7 +6735,8 @@ impl<'a> App<'a> {
             // rebuilds the GraphImageManager so the column is
             // either pristine real-graph or properly tinted
             // colour-only.
-            let needs_refresh = order_changed || protocol_changed || graph_enabled_changed;
+            let needs_refresh =
+                order_changed || branches_changed || protocol_changed || graph_enabled_changed;
 
             self.view = view.take_before_view();
             let github_avatars = core.github_avatars();
