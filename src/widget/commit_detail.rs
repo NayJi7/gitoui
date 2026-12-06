@@ -23,9 +23,32 @@ pub struct CommitDetailState {
     last_selected_file: usize,
     avatar_row: Option<u16>,
     pending_avatar_delete_row: Option<u16>,
+    /// First visible row of the diff preview, and its bounds from the last
+    /// render (the preview is drawn only when the panel shows the diff).
+    diff_scroll: usize,
+    diff_max_scroll: usize,
+    diff_height: usize,
 }
 
 impl CommitDetailState {
+    /// Scroll the diff preview by `delta` rows (negative = up).
+    pub fn scroll_diff(&mut self, delta: isize) {
+        self.diff_scroll = self
+            .diff_scroll
+            .saturating_add_signed(delta)
+            .min(self.diff_max_scroll);
+    }
+
+    /// Rows of the diff preview, for page and half-page scrolling.
+    pub fn diff_height(&self) -> usize {
+        self.diff_height.max(1)
+    }
+
+    /// Back to the top of the diff preview (another file or commit).
+    pub fn reset_diff_scroll(&mut self) {
+        self.diff_scroll = 0;
+    }
+
     pub fn drain_pending_avatar_delete(&mut self) -> Option<u16> {
         self.pending_avatar_delete_row.take()
     }
@@ -112,6 +135,15 @@ pub struct CommitDetail<'a> {
     /// surfaces as `· PR #n` next to the panel title so the user
     /// always sees the originating context.
     pr_origin: Option<u64>,
+    /// When set, the right half shows this diff instead of the git actions.
+    diff_preview: Option<DiffPreview<'a>>,
+}
+
+/// The diff of the selected file, for the right half of the panel.
+pub struct DiffPreview<'a> {
+    pub path: &'a str,
+    /// The diff, or why there is none (binary file, git error).
+    pub diff: Result<&'a crate::git::diff::DiffEntry, &'a str>,
 }
 
 impl<'a> CommitDetail<'a> {
@@ -132,7 +164,14 @@ impl<'a> CommitDetail<'a> {
             is_head_commit,
             graph_color: None,
             pr_origin: None,
+            diff_preview: None,
         }
+    }
+
+    /// Show the diff of the selected file in the right half.
+    pub fn with_diff_preview(mut self, preview: Option<DiffPreview<'a>>) -> Self {
+        self.diff_preview = preview;
+        self
     }
 
     /// The lane color the commit list gives this commit's branch labels.
@@ -307,7 +346,11 @@ impl StatefulWidget for CommitDetail<'_> {
             // Avatar scrolled out of view, schedule row-scoped deletion
             state.pending_avatar_delete_row = state.avatar_row.take();
         }
-        self.render_action_bar(action_bar_area, buf, state);
+        if self.diff_preview.is_some() {
+            self.render_diff_panel(action_bar_area, buf, state);
+        } else {
+            self.render_action_bar(action_bar_area, buf, state);
+        }
     }
 }
 
@@ -372,6 +415,83 @@ impl CommitDetail<'_> {
             return true;
         }
         false
+    }
+
+    /// Right half: the diff of the selected file, under the same kind of
+    /// centered title as the git actions.
+    fn render_diff_panel(&self, area: Rect, buf: &mut Buffer, state: &mut CommitDetailState) {
+        let Some(preview) = &self.diff_preview else {
+            return;
+        };
+        let theme = &self.ctx.color_theme;
+        let block = Block::default()
+            .borders(Borders::TOP | Borders::LEFT)
+            .style(Style::default().fg(theme.divider_fg));
+        let inner = block.inner(area);
+        block.render(area, buf);
+
+        let [title_area, underline_area, _spacer_area, body_area] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(0),
+        ])
+        .areas(inner);
+
+        // "Diff · <file name>", the name cut with an ellipsis when narrow.
+        let name = preview.path.rsplit('/').next().unwrap_or(preview.path);
+        let title = crate::text_fit::ellipsize_end(
+            &format!("Diff · {name}"),
+            title_area.width.saturating_sub(2) as usize,
+        );
+        let title_len = crate::text_fit::width(&title) as u16;
+        let title_left = title_area.width.saturating_sub(title_len) / 2;
+        Paragraph::new(Line::from(vec![
+            Span::raw(" ".repeat(title_left as usize)),
+            Span::styled(
+                title,
+                Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
+            ),
+        ]))
+        .render(title_area, buf);
+        let underline_len = (title_len as usize).saturating_sub(4).max(3);
+        let underline_left = underline_area.width.saturating_sub(underline_len as u16) / 2;
+        Paragraph::new(Line::from(vec![
+            Span::raw(" ".repeat(underline_left as usize)),
+            Span::styled(
+                "─".repeat(underline_len),
+                Style::default().fg(theme.divider_fg),
+            ),
+        ]))
+        .render(underline_area, buf);
+
+        let body = Block::default()
+            .padding(Padding::new(1, 0, 0, 0))
+            .inner(body_area);
+        // The panel is too narrow for two columns: always the unified layout.
+        let mode = match self.ctx.diff_mode() {
+            m if m.is_side_by_side() => m.toggled_layout(),
+            m => m,
+        };
+        let lines = match preview.diff {
+            Ok(entry) if entry.hunks.is_empty() => vec![Line::styled(
+                "No changes to show",
+                Style::default().fg(theme.detail_label_fg),
+            )],
+            Ok(entry) => {
+                crate::view::pr::render_diff_entry_lines(entry, mode, theme, body.width as usize)
+            }
+            Err(why) => vec![Line::styled(
+                why.to_string(),
+                Style::default().fg(theme.detail_label_fg),
+            )],
+        };
+        state.diff_height = body.height as usize;
+        state.diff_max_scroll = lines.len().saturating_sub(body.height as usize);
+        state.diff_scroll = state.diff_scroll.min(state.diff_max_scroll);
+        Paragraph::new(lines)
+            .scroll((state.diff_scroll.min(u16::MAX as usize) as u16, 0))
+            .render(body, buf);
     }
 
     fn render_action_bar(&self, area: Rect, buf: &mut Buffer, state: &CommitDetailState) {

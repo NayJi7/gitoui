@@ -484,6 +484,26 @@ impl DiffMode {
     }
 }
 
+/// What the right half of the commit detail panel shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum DetailPanel {
+    /// The diff of the selected file, updated as the selection moves.
+    #[default]
+    Diff,
+    /// The list of git actions on the commit.
+    Actions,
+}
+
+impl DetailPanel {
+    pub fn toggled(self) -> Self {
+        match self {
+            DetailPanel::Diff => DetailPanel::Actions,
+            DetailPanel::Actions => DetailPanel::Diff,
+        }
+    }
+}
+
 /// Layout for the merge-conflict editor opened with `a` on an unmerged file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -630,6 +650,9 @@ pub struct UiDetailConfig {
     #[garde(skip)]
     #[default = true]
     pub date_local: bool,
+    #[garde(skip)]
+    #[default(DetailPanel::Diff)]
+    pub panel: DetailPanel,
 }
 
 #[optional(derives = [Deserialize])]
@@ -911,6 +934,15 @@ fn save_to(path: &Path, core: &CoreConfig, ui: &UiConfig) -> std::result::Result
             DiffMode::Raw => "raw",
             DiffMode::SideBySide => "side-by-side",
             DiffMode::SideBySideEnhanced => "side-by-side-enhanced",
+        },
+    );
+
+    set_nested_string(
+        &mut doc,
+        &["ui", "detail", "panel"],
+        match ui.detail.panel {
+            DetailPanel::Diff => "diff",
+            DetailPanel::Actions => "actions",
         },
     );
 

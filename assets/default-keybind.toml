@@ -162,6 +162,8 @@ back = ["ctrl-q"]
 # confirmation dialog for the focused commit.
 [scope.detail]
 revert = ["v"]
+# Right half of the panel: diff of the selected file <-> git actions.
+toggle_panel = ["tab"]
 
 # PR view - actions on the open Pull Request as a whole.
 [scope.pr]

@@ -11,11 +11,13 @@ use ratatui::{
 
 use crate::{
     app::AppContext,
+    config::DetailPanel,
     event::{AppEvent, DialogKind, Sender, UserEvent, UserEventWithCount},
+    git::diff::DiffEntry,
     git::{Commit, CommitHash, CommitType, FileChange, Ref, Repository},
     view::{ListRefreshViewContext, RefreshViewContext},
     widget::{
-        commit_detail::{CommitDetail, CommitDetailState},
+        commit_detail::{CommitDetail, CommitDetailState, DiffPreview},
         commit_list::{CommitList, CommitListState},
     },
 };
@@ -121,6 +123,15 @@ pub struct DetailView<'a> {
     tx: Sender,
     list_height: usize,
     detail_area: Option<Rect>,
+
+    /// Diffs loaded for the preview of the right half, by file path, all of
+    /// the commit `preview_hash`: going back to a file does not run git again.
+    preview_cache: rustc_hash::FxHashMap<String, Result<DiffEntry, String>>,
+    preview_hash: String,
+    /// The (commit, file) previewed last: another one starts at the top.
+    preview_shown: Option<(String, String)>,
+    /// The mouse is over the right half: the wheel scrolls the preview.
+    mouse_on_side: bool,
 }
 
 impl<'a> DetailView<'a> {
@@ -147,6 +158,10 @@ impl<'a> DetailView<'a> {
             tx,
             list_height: 0,
             detail_area: None,
+            preview_cache: Default::default(),
+            preview_hash: String::new(),
+            preview_shown: None,
+            mouse_on_side: false,
         }
     }
 
@@ -182,11 +197,41 @@ impl<'a> DetailView<'a> {
         // intercept, means a user rebinding `[keybind.detail] revert`
         // works without any extra wiring, and the action panel can
         // surface the actual bound key.
-        if let Some("revert") = self.ctx.keybind.resolve_scoped(&["detail"], key) {
-            self.tx.send(AppEvent::OpenDialog(DialogKind::Revert {
-                target: self.commit.commit_hash.as_str().into(),
-            }));
-            return;
+        match self.ctx.keybind.resolve_scoped(&["detail"], key) {
+            Some("revert") => {
+                self.tx.send(AppEvent::OpenDialog(DialogKind::Revert {
+                    target: self.commit.commit_hash.as_str().into(),
+                }));
+                return;
+            }
+            Some("toggle_panel") => {
+                if let Some(warning) = self.ctx.toggle_detail_panel() {
+                    self.tx.send(warning);
+                }
+                return;
+            }
+            _ => {}
+        }
+
+        // While the right half shows the diff, the page keys scroll it, and
+        // so does the wheel when the mouse is over it.
+        if self.ctx.detail_panel() == DetailPanel::Diff {
+            let page = self.commit_detail_state.diff_height() as isize;
+            let rows = match event {
+                UserEvent::PageDown => Some(page),
+                UserEvent::PageUp => Some(-page),
+                UserEvent::HalfPageDown => Some(page / 2),
+                UserEvent::HalfPageUp => Some(-page / 2),
+                UserEvent::ScrollDown if self.mouse_on_side => Some(1),
+                UserEvent::ScrollUp if self.mouse_on_side => Some(-1),
+                _ => None,
+            };
+            if let Some(rows) = rows {
+                let times = count.clamp(1, isize::MAX as usize) as isize;
+                self.commit_detail_state
+                    .scroll_diff(rows.saturating_mul(times));
+                return;
+            }
         }
 
         match event {
@@ -430,6 +475,13 @@ impl<'a> DetailView<'a> {
         let graph_color = self
             .as_list_state()
             .graph_color_of(&self.commit.commit_hash);
+        let preview_path = self.load_preview();
+        let preview = preview_path.as_deref().and_then(|path| {
+            self.preview_cache.get(path).map(|diff| DiffPreview {
+                path,
+                diff: diff.as_ref().map_err(String::as_str),
+            })
+        });
         let commit_detail = CommitDetail::new(
             &self.commit,
             &self.changes,
@@ -439,7 +491,8 @@ impl<'a> DetailView<'a> {
             self.is_head_commit(),
         )
         .with_graph_color(graph_color)
-        .with_pr_origin(self.pr_origin.as_ref().map(|o| o.number));
+        .with_pr_origin(self.pr_origin.as_ref().map(|o| o.number))
+        .with_diff_preview(preview);
         f.render_stateful_widget(commit_detail, detail_area, &mut self.commit_detail_state);
     }
 
@@ -582,6 +635,11 @@ impl<'a> DetailView<'a> {
 
         // Check if click is in action bar area (right 40%)
         let action_bar_x = detail_area.x + (detail_area.width as f32 * 0.6) as u16;
+        if col >= action_bar_x && self.ctx.detail_panel() == DetailPanel::Diff {
+            // A click on the preview opens the full diff of that file.
+            self.open_selected_file_diff();
+            return;
+        }
         if col >= action_bar_x {
             let action_bar_row = (row - detail_y).saturating_sub(4);
             if let Some(action_idx) = self.action_index_at_row(action_bar_row) {
@@ -625,6 +683,8 @@ impl<'a> DetailView<'a> {
             return;
         };
         let detail_y = detail_area.y as usize;
+        self.mouse_on_side =
+            row >= detail_y && col >= detail_area.x + (detail_area.width as f32 * 0.6) as u16;
 
         if row < detail_y {
             freeze_selection(&mut self.commit_detail_state);
@@ -636,7 +696,12 @@ impl<'a> DetailView<'a> {
         let action_bar_x = detail_area.x + (detail_area.width as f32 * 0.6) as u16;
         if col >= action_bar_x {
             let action_bar_row = (row - detail_y).saturating_sub(4);
-            self.commit_detail_state.hovered_action = self.action_index_at_row(action_bar_row);
+            self.commit_detail_state.hovered_action =
+                if self.ctx.detail_panel() == DetailPanel::Actions {
+                    self.action_index_at_row(action_bar_row)
+                } else {
+                    None
+                };
             freeze_selection(&mut self.commit_detail_state);
             return;
         } else {
@@ -820,6 +885,48 @@ impl<'a> DetailView<'a> {
                 None
             }
         })
+    }
+
+    /// The path of the file the panel highlights: under the mouse, or else
+    /// the selected one. For a rename, its new path.
+    fn highlighted_path(&self) -> Option<String> {
+        let state = &self.commit_detail_state;
+        let idx = state.hover_file.unwrap_or(state.selected_file);
+        self.changes.get(idx).map(|change| match change {
+            FileChange::Add { path, .. }
+            | FileChange::Modify { path, .. }
+            | FileChange::Delete { path, .. } => path.clone(),
+            FileChange::Move { to, .. } => to.clone(),
+        })
+    }
+
+    /// Load the diff the right half previews, when it shows one, and return
+    /// the path of its file. The diff of each file is loaded once per commit.
+    fn load_preview(&mut self) -> Option<String> {
+        if self.ctx.detail_panel() != DetailPanel::Diff {
+            return None;
+        }
+        let hash = self.commit.commit_hash.as_str().to_string();
+        let path = self.highlighted_path()?;
+        if self.preview_hash != hash {
+            self.preview_cache.clear();
+            self.preview_hash = hash.clone();
+        }
+        if !self.preview_cache.contains_key(&path) {
+            let diff = if crate::git::diff::is_binary_extension(&path) {
+                Err("Binary file: no diff to show".to_string())
+            } else {
+                DiffEntry::load_for_file(&self.ctx.repo_path, &hash, &path)
+                    .map_err(|_| "No changes to show".to_string())
+            };
+            self.preview_cache.insert(path.clone(), diff);
+        }
+        let shown = Some((hash, path.clone()));
+        if self.preview_shown != shown {
+            self.preview_shown = shown;
+            self.commit_detail_state.reset_diff_scroll();
+        }
+        Some(path)
     }
 
     fn open_selected_file_diff(&self) {

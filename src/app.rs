@@ -100,6 +100,7 @@ impl Clone for AppContext {
                     .load(std::sync::atomic::Ordering::Acquire),
             ),
             live_diff_mode: self.live_diff_mode.clone(),
+            live_detail_panel: self.live_detail_panel.clone(),
         }
     }
 }
@@ -172,6 +173,9 @@ pub struct AppContext {
     /// copy follows too. Read it through `diff_mode()`, and save the config
     /// with `ui_config_to_save()` so the stored value is the one in use.
     pub live_diff_mode: Rc<std::cell::Cell<crate::config::DiffMode>>,
+    /// What the right half of the commit detail panel shows, shared and
+    /// saved the same way as `live_diff_mode`.
+    pub live_detail_panel: Rc<std::cell::Cell<crate::config::DetailPanel>>,
 }
 
 impl AppContext {
@@ -197,10 +201,28 @@ impl AppContext {
         }
     }
 
-    /// `ui_config` with the diff mode in use, for `config::save`.
+    pub fn detail_panel(&self) -> crate::config::DetailPanel {
+        self.live_detail_panel.get()
+    }
+
+    /// Switch the right half of the commit detail panel between the diff of
+    /// the selected file and the git actions, and keep the choice in the
+    /// config file. Returns a warning when it could not be saved.
+    pub fn toggle_detail_panel(&self) -> Option<crate::event::AppEvent> {
+        self.live_detail_panel.set(self.detail_panel().toggled());
+        crate::config::save(&self.core_config, &self.ui_config_to_save())
+            .err()
+            .map(|e| {
+                crate::event::AppEvent::NotifyWarn(format!("Panel not saved to the config: {e}"))
+            })
+    }
+
+    /// `ui_config` with the values switched at runtime (diff mode, detail
+    /// panel), for `config::save`.
     pub fn ui_config_to_save(&self) -> UiConfig {
         let mut ui = self.ui_config.clone();
         ui.common.diff_mode = self.diff_mode();
+        ui.detail.panel = self.detail_panel();
         ui
     }
 }
@@ -231,6 +253,7 @@ impl Default for AppContext {
             graph_huge_repo_warning: false,
             bg_full_load_in_progress: std::sync::atomic::AtomicBool::new(false),
             live_diff_mode: Rc::new(std::cell::Cell::new(crate::config::DiffMode::default())),
+            live_detail_panel: Rc::new(std::cell::Cell::new(crate::config::DetailPanel::default())),
         }
     }
 }
@@ -3829,7 +3852,19 @@ impl App<'_> {
                         .diff_footer_hint()
                         .unwrap_or_else(|| format!("⌘ {}", g(UserEvent::FullCopy, "copy-path"))),
                     View::Detail(_) => format!(
-                        "⌘ ⇆:prev/next▕▏{}▕▏{}▕▏{}▕▏{}",
+                        "⌘ ⇆:prev/next▕▏{}{}▕▏{}▕▏{}▕▏{}",
+                        {
+                            let key = kb.primary_scoped_key(&["detail"], "toggle_panel");
+                            match (key.is_empty(), self.ctx.detail_panel()) {
+                                (true, _) => String::new(),
+                                (false, crate::config::DetailPanel::Diff) => {
+                                    format!("{key}:actions▕▏")
+                                }
+                                (false, crate::config::DetailPanel::Actions) => {
+                                    format!("{key}:diff▕▏")
+                                }
+                            }
+                        },
                         g(UserEvent::FileHistory, "history"),
                         g(UserEvent::FullCopy, "msg"),
                         g(UserEvent::ShortCopy, "hash"),
@@ -6788,6 +6823,7 @@ impl<'a> App<'a> {
                 crate::color::build_graph_color_set(&ctx.color_theme, &ctx.graph_config.color);
             ctx.ui_config = ui.clone();
             ctx.live_diff_mode.set(ui.common.diff_mode);
+            ctx.live_detail_panel.set(ui.detail.panel);
             ctx.github_auth_state = github_auth_state.clone();
             if auth_changed || github_avatars_changed {
                 ctx.avatar_manager

@@ -70,9 +70,15 @@ back to disk when the user flips them.
 | Key             | Type / default                | Effect                          |
 |-----------------|-------------------------------|---------------------------------|
 | `mouse_enabled` | bool / `true`                 | Master mouse switch.            |
-| `diff_mode`     | `enhanced` / `unified` (default `enhanced`) | Side-by-side vs unified diff view. |
+| `diff_mode`     | `enhanced` / `raw` / `side-by-side` / `side-by-side-enhanced` (default `enhanced`) | Diff layout. `\|` in a diff switches between unified and side by side and saves the choice here. |
 | `conflict_view` | `two-pane` / `inline` (default `two-pane`)  | Conflict editor layout. |
 | `rebase_view`   | `inline` / `compact` / `split` (default `inline`) | Interactive-rebase plan layout. |
+
+## `[ui.detail]`
+
+| Key     | Type / default                   | Effect                                                                                                                  |
+|---------|----------------------------------|-------------------------------------------------------------------------------------------------------------------------|
+| `panel` | `diff` / `actions` (default `diff`) | Right half of the commit detail: the diff of the selected file, or the Git Actions. `Tab` switches and saves the choice here. |
 
 ## `[ui.list]`
 
