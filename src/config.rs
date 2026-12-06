@@ -467,6 +467,23 @@ pub enum DiffMode {
     SideBySideEnhanced,
 }
 
+impl DiffMode {
+    /// The same mode in the other layout: unified <-> side by side, keeping
+    /// the Raw or Enhanced styling.
+    pub fn toggled_layout(self) -> Self {
+        match self {
+            DiffMode::Raw => DiffMode::SideBySide,
+            DiffMode::SideBySide => DiffMode::Raw,
+            DiffMode::Enhanced => DiffMode::SideBySideEnhanced,
+            DiffMode::SideBySideEnhanced => DiffMode::Enhanced,
+        }
+    }
+
+    pub fn is_side_by_side(self) -> bool {
+        matches!(self, DiffMode::SideBySide | DiffMode::SideBySideEnhanced)
+    }
+}
+
 /// Layout for the merge-conflict editor opened with `a` on an unmerged file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -1315,6 +1332,25 @@ impl ConfigDiagnostic {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn diff_layout_toggle_keeps_the_styling() {
+        for mode in [
+            DiffMode::Raw,
+            DiffMode::Enhanced,
+            DiffMode::SideBySide,
+            DiffMode::SideBySideEnhanced,
+        ] {
+            let other = mode.toggled_layout();
+            assert_ne!(mode.is_side_by_side(), other.is_side_by_side());
+            assert_eq!(other.toggled_layout(), mode);
+        }
+        assert_eq!(
+            DiffMode::Enhanced.toggled_layout(),
+            DiffMode::SideBySideEnhanced
+        );
+        assert_eq!(DiffMode::Raw.toggled_layout(), DiffMode::SideBySide);
+    }
+
     use super::*;
 
     #[test]

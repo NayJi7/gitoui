@@ -630,6 +630,10 @@ impl<'a> DiffView<'a> {
             UserEvent::CycleFileNext => {
                 self.cycle_file(1);
             }
+            UserEvent::DiffLayoutToggle => {
+                self.tx.send(self.ctx.toggle_diff_layout());
+                self.needs_rebuild = true;
+            }
             UserEvent::CycleFilePrev => {
                 self.cycle_file(-1);
             }
@@ -1218,7 +1222,7 @@ impl<'a> DiffView<'a> {
         // Reset hunk row tracking, populated per-mode (currently only Raw
         // tracks precisely; the other modes can be wired up later).
         self.hunk_spans.clear();
-        match self.ctx.ui_config.common.diff_mode {
+        match self.ctx.diff_mode() {
             DiffMode::Raw => self.build_raw_diff_lines(diff_area),
             DiffMode::Enhanced => self.build_base_lines(diff_area.width),
             DiffMode::SideBySide => self.build_sbs_diff_lines(diff_area),
@@ -2839,6 +2843,11 @@ impl<'a> DiffView<'a> {
                 }
             }
         }
+        parts.push(if self.ctx.diff_mode().is_side_by_side() {
+            "|:unified"
+        } else {
+            "|:split"
+        });
         parts.push("f:search");
         parts.push("b:blame");
         parts.push("H:history");

@@ -334,7 +334,7 @@ impl<'a> ConfigView<'a> {
 
     pub fn new(before: View<'a>, ctx: Rc<AppContext>, tx: Sender) -> Self {
         let core_config = ctx.core_config.clone();
-        let ui_config = ctx.ui_config.clone();
+        let ui_config = ctx.ui_config_to_save();
         let github_auth_state = ctx.github_auth_state.clone();
         Self {
             before,

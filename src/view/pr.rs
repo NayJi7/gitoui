@@ -1420,7 +1420,12 @@ impl<'a> PullRequestsView<'a> {
             Mode::Compose => vec![],
             Mode::Detail => {
                 if self.files_drilldown.is_some() || self.commits_drilldown.is_some() {
-                    return format!("⌘ {}", "Esc:back");
+                    let layout = if self.ctx.diff_mode().is_side_by_side() {
+                        "|:unified"
+                    } else {
+                        "|:split"
+                    };
+                    return format!("⌘ {}", [layout, "Esc:back"].join("▕▏"));
                 }
                 if self.opened_detail().is_none() {
                     return format!(
@@ -1877,6 +1882,11 @@ impl<'a> PullRequestsView<'a> {
             }
             // Enter on a file or commit row drills into its diff.
             UserEvent::Confirm => self.enter_drilldown(),
+            UserEvent::DiffLayoutToggle
+                if self.files_drilldown.is_some() || self.commits_drilldown.is_some() =>
+            {
+                self.tx.send(self.ctx.toggle_diff_layout());
+            }
             // Left/Right move between tabs (in addition to 1-4 hotkeys).
             UserEvent::NavigateLeft => {
                 let prev = (self.active_tab.index() + Tab::all().len() - 1) % Tab::all().len();
@@ -6760,7 +6770,7 @@ impl<'a> PullRequestsView<'a> {
         self.render_commit_header_card(f, header_area, &commit);
 
         // Body = files + patches, rendered through the active mode.
-        let diff_mode = self.ctx.ui_config.common.diff_mode;
+        let diff_mode = self.ctx.diff_mode();
         let mut body_lines: Vec<Line<'static>> = Vec::new();
         if commit.files.is_empty() {
             body_lines.push(Line::from(Span::styled(
@@ -6907,7 +6917,7 @@ impl<'a> PullRequestsView<'a> {
 
         let mut body_lines: Vec<Line<'static>> = Vec::new();
         if let Some(patch) = &file.patch {
-            let diff_mode = self.ctx.ui_config.common.diff_mode;
+            let diff_mode = self.ctx.diff_mode();
             let hunks = parse_patch(patch);
             body_lines.extend(render_patch_lines(
                 &hunks,
