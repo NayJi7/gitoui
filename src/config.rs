@@ -275,6 +275,10 @@ pub struct CoreOptionConfig {
     /// entirely.
     #[default = 50_000]
     pub huge_repo_threshold: usize,
+    /// Show the local branches only: the remote-tracking branches get no
+    /// label, and commits only they reach are not listed.
+    #[default = false]
+    pub local_branches_only: bool,
     #[default = "Tokyo Night"]
     pub theme: String,
     #[default = "base16-ocean.dark"]
@@ -751,6 +755,12 @@ impl CoreConfig {
     pub fn set_default_branch(&mut self, name: Option<String>) {
         self.option.default_branch = name.filter(|s| !s.is_empty());
     }
+    pub fn local_branches_only(&self) -> bool {
+        self.option.local_branches_only
+    }
+    pub fn set_local_branches_only(&mut self, local_only: bool) {
+        self.option.local_branches_only = local_only;
+    }
     pub fn github_avatars(&self) -> bool {
         self.option.github_avatars
     }
@@ -979,6 +989,12 @@ fn save_to(path: &Path, core: &CoreConfig, ui: &UiConfig) -> std::result::Result
         &mut doc,
         &["core", "option", "github_avatars"],
         core.option.github_avatars,
+    );
+
+    set_nested_bool(
+        &mut doc,
+        &["core", "option", "local_branches_only"],
+        core.option.local_branches_only,
     );
 
     set_nested_bool(

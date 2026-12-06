@@ -21,6 +21,9 @@ const ADD_WORKTREE_IDENT: &str = "__add_worktree__";
 
 const TREE_BRANCH_ROOT_TEXT: &str = "◈ Local";
 const TREE_REMOTE_ROOT_TEXT: &str = "⇄ Remotes";
+/// The Remotes root when the remote branches are left out (Branches: Local
+/// only). The refs panel is made wide enough for it.
+pub(crate) const TREE_REMOTE_ROOT_HIDDEN_TEXT: &str = "⇄ Remotes (hidden)";
 const TREE_TAG_ROOT_TEXT: &str = "# Tags";
 const TREE_STASH_ROOT_TEXT: &str = "≡ Stashes";
 const TREE_WORKTREE_ROOT_IDENT: &str = "__worktrees__";
@@ -434,7 +437,13 @@ fn build_ref_tree_items(
         ),
         tree_item(
             TREE_REMOTE_ROOT_IDENT.into(),
-            TREE_REMOTE_ROOT_TEXT.into(),
+            // The remote branches are left out on purpose: say so, an empty
+            // section would look like a fetch that went wrong.
+            if ctx.core_config.local_branches_only() {
+                TREE_REMOTE_ROOT_HIDDEN_TEXT.into()
+            } else {
+                TREE_REMOTE_ROOT_TEXT.into()
+            },
             remote_items,
             color_theme,
         ),
@@ -724,7 +733,12 @@ fn tree_item(
     children: Vec<TreeItem<'static, String>>,
     color_theme: &ColorTheme,
 ) -> TreeItem<'static, String> {
-    TreeItem::new(identifier, name.fg(color_theme.fg), children).unwrap()
+    TreeItem::new(
+        identifier,
+        fit_row(Line::from(name.fg(color_theme.fg)), 0),
+        children,
+    )
+    .unwrap()
 }
 
 fn tree_item_with_line(

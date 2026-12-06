@@ -46,7 +46,7 @@ use std::{
 
 use bincode::Options;
 
-use super::{CommitHash, CommitSummary, SortCommit};
+use super::{CommitHash, CommitSummary, RefScope, SortCommit};
 
 /// Magic bytes at the top of every cache file, so the reader rejects
 /// anything that isn't ours before decoding the header.
@@ -86,15 +86,16 @@ pub struct CacheKey {
     /// HEAD at key time. Part of the fingerprint too; kept separately
     /// for log lines.
     pub head_hash: String,
-    /// Hash of HEAD, every `refs/heads`, `refs/remotes` and `refs/tags`
-    /// tip, the stash parents and the sort order.
+    /// Hash of HEAD, every `refs/heads`, `refs/remotes` (unless the walk
+    /// leaves them out) and `refs/tags` tip, the stash parents, the sort
+    /// order and the ref scope.
     pub fingerprint: u64,
     pub sort_order: u8,
 }
 
 impl CacheKey {
     /// Compute the key for the walk `stream_commits_one_by_one` runs:
-    /// `--branches --remotes --tags <stash parents> HEAD`. Returns None
+    /// `--branches [--remotes] --tags <stash parents> HEAD`. Returns None
     /// when there is no HEAD yet or git fails; the caller then neither
     /// reads nor writes a cache.
     ///
@@ -105,19 +106,21 @@ impl CacheKey {
         repo_path: &Path,
         sort: SortCommit,
         stash_parents: &[CommitHash],
+        scope: RefScope,
     ) -> Option<Self> {
         let head_hash = current_head_hash(repo_path)?;
-        let out = std::process::Command::new("git")
-            .args([
-                "for-each-ref",
-                "--format=%(objectname) %(refname)",
-                "refs/heads",
-                "refs/remotes",
-                "refs/tags",
-            ])
-            .current_dir(repo_path)
-            .output()
-            .ok()?;
+        // Without the remote branches in the walk, a fetch must not
+        // invalidate the cache: they are not listed either.
+        let mut cmd = std::process::Command::new("git");
+        cmd.args([
+            "for-each-ref",
+            "--format=%(objectname) %(refname)",
+            "refs/heads",
+        ]);
+        if scope == RefScope::All {
+            cmd.arg("refs/remotes");
+        }
+        let out = cmd.arg("refs/tags").current_dir(repo_path).output().ok()?;
         if !out.status.success() {
             return None;
         }
@@ -126,6 +129,7 @@ impl CacheKey {
             &out.stdout,
             stash_parents,
             sort,
+            scope,
         ))
     }
 
@@ -134,10 +138,12 @@ impl CacheKey {
         refs_listing: &[u8],
         stash_parents: &[CommitHash],
         sort: SortCommit,
+        scope: RefScope,
     ) -> Self {
         let mut hasher = rustc_hash::FxHasher::default();
         head_hash.hash(&mut hasher);
         refs_listing.hash(&mut hasher);
+        (scope == RefScope::LocalOnly).hash(&mut hasher);
         for parent in stash_parents {
             parent.as_str().hash(&mut hasher);
         }
@@ -659,7 +665,7 @@ mod tests {
     }
 
     fn key_of(repo: &Path) -> CacheKey {
-        CacheKey::compute(repo, SortCommit::Chronological, &[]).expect("key")
+        CacheKey::compute(repo, SortCommit::Chronological, &[], RefScope::All).expect("key")
     }
 
     /// The walk covers every ref, so the key must change whenever any of
@@ -700,11 +706,36 @@ mod tests {
 
         // Stash parents and sort order are walk inputs too.
         let head = CommitHash::from(after_commit.head_hash.as_str());
-        let with_stash = CacheKey::compute(&repo, SortCommit::Chronological, &[head]).unwrap();
+        let with_stash =
+            CacheKey::compute(&repo, SortCommit::Chronological, &[head], RefScope::All).unwrap();
         assert_ne!(with_stash, after_commit, "stash parent included");
-        let topo = CacheKey::compute(&repo, SortCommit::Topological, &[]).unwrap();
+        let topo = CacheKey::compute(&repo, SortCommit::Topological, &[], RefScope::All).unwrap();
         assert_ne!(topo, after_commit, "sort order");
+        let local =
+            CacheKey::compute(&repo, SortCommit::Chronological, &[], RefScope::LocalOnly).unwrap();
+        assert_ne!(local, after_commit, "ref scope");
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Without the remote branches in the walk, a fetch that moves one of
+    /// them changes nothing the history shows: the key stays.
+    #[test]
+    fn local_only_key_ignores_remote_branches() {
+        let (root, repo) = sample_repo("key-local");
+        let local = |repo: &Path| {
+            CacheKey::compute(repo, SortCommit::Chronological, &[], RefScope::LocalOnly).unwrap()
+        };
+        let before = local(&repo);
+        let tree = git(&repo, &["rev-parse", "HEAD^{tree}"]);
+        let f2 = git(
+            &repo,
+            &["commit-tree", &tree, "-p", "origin/feature", "-m", "F2"],
+        );
+        git(&repo, &["update-ref", "refs/remotes/origin/feature", &f2]);
+        assert_eq!(local(&repo), before, "remote branch moved");
+        git(&repo, &["branch", "topic"]);
+        assert_ne!(local(&repo), before, "local branch added");
         let _ = fs::remove_dir_all(&root);
     }
 

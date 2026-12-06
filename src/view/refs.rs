@@ -304,6 +304,15 @@ impl<'a> RefsView<'a> {
             })
             .max()
             .unwrap_or(0)
+            // The fold symbol and the Remotes root, when it says the remote
+            // branches are hidden.
+            .max(if self.ctx.core_config.local_branches_only() {
+                2 + console::measure_text_width(
+                    crate::widget::ref_list::TREE_REMOTE_ROOT_HIDDEN_TEXT,
+                ) as u16
+            } else {
+                0
+            })
             .saturating_add(CHROME);
         let cap = self.ctx.ui_config.refs.width;
         let area_cap = area.width.saturating_sub(graph_width);

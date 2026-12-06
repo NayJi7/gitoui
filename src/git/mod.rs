@@ -169,6 +169,40 @@ pub enum SortCommit {
     Topological,
 }
 
+/// Which branches the history shows. `LocalOnly` leaves the remote-tracking
+/// branches out: the walk does not start from them, so commits only they
+/// reach are not listed, and they get no label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RefScope {
+    #[default]
+    All,
+    LocalOnly,
+}
+
+impl RefScope {
+    pub fn from_local_only(local_only: bool) -> Self {
+        if local_only {
+            RefScope::LocalOnly
+        } else {
+            RefScope::All
+        }
+    }
+
+    /// The refs `git log` starts from: branches and tags, plus the remote
+    /// branches unless they are left out.
+    fn add_walk_args(self, cmd: &mut Command) {
+        cmd.arg("--branches");
+        if self == RefScope::All {
+            cmd.arg("--remotes");
+        }
+        cmd.arg("--tags");
+    }
+
+    pub(crate) fn includes(self, r: &Ref) -> bool {
+        self == RefScope::All || !matches!(r, Ref::RemoteBranch { .. })
+    }
+}
+
 // `Arc<CommitSummary>` so each summary lives at a stable, cheaply-shared
 // heap address. Same two reasons as before (HashMap rehash safety +
 // cross-thread Graph ownership) but with summaries instead of full
@@ -208,13 +242,18 @@ pub struct Repository {
 }
 
 impl Repository {
-    pub fn load(path: &Path, sort: SortCommit, max_count: Option<usize>) -> Result<Self> {
+    pub fn load(
+        path: &Path,
+        sort: SortCommit,
+        max_count: Option<usize>,
+        scope: RefScope,
+    ) -> Result<Self> {
         check_git_repository(path)?;
 
-        let (mut ref_map, head) = load_refs(path);
+        let (mut ref_map, head) = load_refs(path, scope);
 
         let stashes = load_all_stash_summaries(path);
-        let summaries = load_all_summaries(path, sort, &head, &stashes, max_count);
+        let summaries = load_all_summaries(path, sort, &head, &stashes, max_count, scope);
         if summaries.is_empty() {
             return Err(Error::Git("no commits in the repository".into()));
         }
@@ -293,13 +332,17 @@ impl Repository {
     /// since the cache was written). The caller is responsible for
     /// only feeding it a cache that matches the live refs (see
     /// `cache::CacheKey`).
-    pub fn from_cached_summaries(path: &Path, mut summaries: Vec<CommitSummary>) -> Result<Self> {
+    pub fn from_cached_summaries(
+        path: &Path,
+        mut summaries: Vec<CommitSummary>,
+        scope: RefScope,
+    ) -> Result<Self> {
         check_git_repository(path)?;
         if summaries.is_empty() {
             return Err(Error::Git("cached commit list is empty".into()));
         }
 
-        let (mut ref_map, head) = load_refs(path);
+        let (mut ref_map, head) = load_refs(path, scope);
         let stashes = load_all_stash_summaries(path);
         // Merge stashes the same way the fresh load does so the
         // stash markers show up at their parent commits.
@@ -629,6 +672,7 @@ fn load_all_summaries(
     head: &Head,
     stashes: &[CommitSummary],
     max_count: Option<usize>,
+    scope: RefScope,
 ) -> Vec<CommitSummary> {
     let mut cmd = Command::new("git");
     cmd.arg("log");
@@ -642,7 +686,7 @@ fn load_all_summaries(
     .arg("-z"); // use NUL as a delimiter
 
     // exclude stashes and other refs
-    cmd.arg("--branches").arg("--remotes").arg("--tags");
+    scope.add_walk_args(&mut cmd);
 
     // commits that are reachable from the stashes
     stashes.iter().for_each(|stash| {
@@ -729,6 +773,7 @@ pub fn stream_commits_after(
     stashes: &[CommitSummary],
     skip: usize,
     batch_size: usize,
+    scope: RefScope,
     mut on_batch: impl FnMut(Vec<CommitSummary>) -> bool,
 ) {
     let mut cmd = Command::new("git");
@@ -740,7 +785,7 @@ pub fn stream_commits_after(
         .arg(format!("--pretty={LOAD_SUMMARIES_FORMAT}"))
         .arg("--date=iso-strict")
         .arg("-z");
-    cmd.arg("--branches").arg("--remotes").arg("--tags");
+    scope.add_walk_args(&mut cmd);
     stashes.iter().for_each(|stash| {
         cmd.arg(stash.parent_commit_hashes[0].as_str());
     });
@@ -804,6 +849,7 @@ pub fn stream_commits_one_by_one(
     sort: SortCommit,
     head: &Head,
     stashes: &[CommitSummary],
+    scope: RefScope,
     mut on_commit: impl FnMut(CommitSummary) -> bool,
 ) {
     let mut cmd = Command::new("git");
@@ -815,7 +861,7 @@ pub fn stream_commits_one_by_one(
         .arg(format!("--pretty={LOAD_SUMMARIES_FORMAT}"))
         .arg("--date=iso-strict")
         .arg("-z");
-    cmd.arg("--branches").arg("--remotes").arg("--tags");
+    scope.add_walk_args(&mut cmd);
     stashes.iter().for_each(|stash| {
         cmd.arg(stash.parent_commit_hashes[0].as_str());
     });
@@ -1118,7 +1164,7 @@ fn merge_stashes_to_summaries(
     ret
 }
 
-pub(crate) fn load_refs(path: &Path) -> (RefMap, Head) {
+pub(crate) fn load_refs(path: &Path, scope: RefScope) -> (RefMap, Head) {
     let mut cmd = Command::new("git")
         .arg("show-ref")
         .arg("--head")
@@ -1161,7 +1207,9 @@ pub(crate) fn load_refs(path: &Path) -> (RefMap, Head) {
                 }
             };
         } else if let Some(r) = parse_branch_refs(hash, refs) {
-            ref_map.entry(hash.into()).or_default().push(r);
+            if scope.includes(&r) {
+                ref_map.entry(hash.into()).or_default().push(r);
+            }
         } else if let Some(r) = parse_tag_refs(hash, refs) {
             // if annotated tag exists, it will be overwritten by the following line of the same tag
             // this will make the tag point to the commit that the annotated tag points to
