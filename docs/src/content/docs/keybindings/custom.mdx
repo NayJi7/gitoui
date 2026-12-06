@@ -253,6 +253,7 @@ list of keys.
 |-------------------|---------|----------------------------------------------------|
 | `cycle_file_next` | `+`     | Jump to the next file in the current diff.         |
 | `cycle_file_prev` | `-`     | Jump to the previous file.                         |
+| `diff_layout_toggle` | `\|`  | Switch between unified and side by side (also in pull request diffs). |
 
 ### User commands
 
@@ -327,6 +328,7 @@ Inherits from: `[keybind]` (global).
 | Action   | Default | What it does                                                         |
 |----------|---------|----------------------------------------------------------------------|
 | `revert` | `v`     | Open the Revert confirmation dialog for the focused commit.          |
+| `toggle_panel` | `tab` | Switch the right half between the diff of the selected file and the Git Actions. |
 
 `v` globally is `clean_untracked` (uncommitted view). In commit-detail
 there's nothing to clean, so the scope re-purposes `v` for `revert`

@@ -40,11 +40,13 @@ Hit `Esc` (or `q` in the list view) to back out of any view.
 <Steps>
 
 1. Cursor on the commit, press `Enter` → **Commit Detail** opens.
-2. Right panel lists every action (Add Tag, Blame, Checkout, Cherry Pick,
-   Revert, Drop, Merge, Rebase, Reset, Squash, Amend…). Left panel shows
-   author, date, hash, refs, message, and the file-change summary.
-3. `Enter` on a file in that summary → **Diff** view (side-by-side mode
-   configurable via `core.option.diff_mode`).
+2. Left panel shows author, date, hash, refs, message, and the file-change
+   summary. Right panel shows the diff of the selected file, following
+   `↑` / `↓`; `Tab` switches it to the list of actions (Add Tag, Blame,
+   Checkout, Cherry Pick, Revert, Drop, Merge, Rebase, Reset, Squash,
+   Amend…). Their shortcuts work either way.
+3. `Enter` on a file in that summary → **Diff** view (`|` switches between
+   unified and side by side).
 4. `+` / `-` cycle to the next / previous file in the commit.
 
 </Steps>
