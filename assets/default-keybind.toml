@@ -110,8 +110,6 @@ copy_stash_hash = ["ctrl-o"]
 # Diff view file cycling (replaces left/right arrows which are used for button navigation)
 cycle_file_next = ["+"]
 cycle_file_prev = ["-"]
-# Diff views: switch between the unified and the side-by-side layout.
-diff_layout_toggle = ["|"]
 
 # Abort in-progress rebase/merge/cherry-pick
 abort_operation = ["ctrl-a"]
@@ -150,6 +148,11 @@ file_history = ["shift-h"]
 select_head_commit = ["h"]
 terminal = ["t"]
 actions = ["shift-a"]
+
+# Diff page (Enter on a file): switch between the unified and the side-by-side
+# layout. Tab is the refs panel on the commit list, free here.
+[scope.diff]
+toggle_layout = ["tab"]
 
 # Integrated terminal (`t` on the commit list). Every key goes to the shell,
 # except `back` which returns to the graph and leaves the shell running.

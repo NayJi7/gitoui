@@ -253,7 +253,6 @@ list of keys.
 |-------------------|---------|----------------------------------------------------|
 | `cycle_file_next` | `+`     | Jump to the next file in the current diff.         |
 | `cycle_file_prev` | `-`     | Jump to the previous file.                         |
-| `diff_layout_toggle` | `\|`  | Switch between unified and side by side (also in pull request diffs). |
 
 ### User commands
 
@@ -333,6 +332,18 @@ Inherits from: `[keybind]` (global).
 `v` globally is `clean_untracked` (uncommitted view). In commit-detail
 there's nothing to clean, so the scope re-purposes `v` for `revert`
 matches the action shown in the Git Actions panel (`Revert (v)`).
+
+### `[keybind.scope.diff]`, Diff page
+
+Inherits from: `[keybind]` (global). Applies to the diff of a file, opened
+with `Enter` from a commit, the uncommitted changes or a pull request.
+
+| Action          | Default | What it does                                                        |
+|-----------------|---------|---------------------------------------------------------------------|
+| `toggle_layout` | `tab`   | Switch between unified and side by side. The choice is saved to `diff_mode`. |
+
+`tab` globally is `ref_list` (refs panel of the commit list), which the diff
+page has no use for.
 
 ### `[keybind.scope.pr]`, Pull Request
 

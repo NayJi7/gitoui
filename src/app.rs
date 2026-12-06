@@ -184,21 +184,17 @@ impl AppContext {
     }
 
     /// Switch the diff between unified and side by side, for every view, and
-    /// keep the choice in the config file. Returns the footer message.
-    pub fn toggle_diff_layout(&self) -> crate::event::AppEvent {
-        let mode = self.diff_mode().toggled_layout();
-        self.live_diff_mode.set(mode);
-        let layout = if mode.is_side_by_side() {
-            "side by side"
-        } else {
-            "unified"
-        };
-        match crate::config::save(&self.core_config, &self.ui_config_to_save()) {
-            Ok(()) => crate::event::AppEvent::NotifyInfo(format!("Diff: {layout}")),
-            Err(e) => crate::event::AppEvent::NotifyWarn(format!(
-                "Diff: {layout} (not saved to the config: {e})"
-            )),
-        }
+    /// keep the choice in the config file. Returns a warning when it could
+    /// not be saved; the switch itself says nothing.
+    pub fn toggle_diff_layout(&self) -> Option<crate::event::AppEvent> {
+        self.live_diff_mode.set(self.diff_mode().toggled_layout());
+        crate::config::save(&self.core_config, &self.ui_config_to_save())
+            .err()
+            .map(|e| {
+                crate::event::AppEvent::NotifyWarn(format!(
+                    "Diff layout not saved to the config: {e}"
+                ))
+            })
     }
 
     pub fn detail_panel(&self) -> crate::config::DetailPanel {
@@ -2322,11 +2318,6 @@ impl App<'_> {
                                 initial,
                             },
                         ));
-                    }
-                    AppEvent::PrCommitDetailFetched { sha, result } => {
-                        if let View::PullRequests(ref mut view) = self.view {
-                            view.on_commit_detail_fetched(sha, result);
-                        }
                     }
                     AppEvent::PrCreated { number } => {
                         if let View::PullRequests(ref mut view) = self.view {

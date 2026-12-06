@@ -439,13 +439,6 @@ pub enum AppEvent {
         all_users: Vec<String>,
         currently_requested: Vec<String>,
     },
-    /// A background fetch of a single commit's full detail completed.
-    /// The PR view stores it under its SHA and renders the drill-down
-    /// page if the user is still pointed at it.
-    PrCommitDetailFetched {
-        sha: String,
-        result: Result<crate::github::pr::CommitDetail, String>,
-    },
     /// Open the existing CommitDetail view (`View::Detail`) for a PR
     /// commit. The app `git fetches` the PR ref first if the commit
     /// isn't already locally available, then transitions. The PR
@@ -1276,8 +1269,6 @@ pub enum UserEvent {
     // Diff view file cycling
     CycleFileNext,
     CycleFilePrev,
-    /// Diff views: unified <-> side by side.
-    DiffLayoutToggle,
     // Branch upstream
     SetUpstream,
     // Abort in-progress rebase/merge/cherry-pick
@@ -1399,7 +1390,6 @@ impl<'de> Deserialize<'de> for UserEvent {
                         "copy_stash_hash" => Ok(UserEvent::CopyStashHash),
                         "cycle_file_next" => Ok(UserEvent::CycleFileNext),
                         "cycle_file_prev" => Ok(UserEvent::CycleFilePrev),
-                        "diff_layout_toggle" => Ok(UserEvent::DiffLayoutToggle),
                         "set_upstream" => Ok(UserEvent::SetUpstream),
                         "abort_operation" => Ok(UserEvent::AbortOperation),
                         "amend_commit" => Ok(UserEvent::AmendCommit),

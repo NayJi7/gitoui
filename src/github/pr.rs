@@ -345,20 +345,6 @@ pub struct Label {
     pub description: Option<String>,
 }
 
-/// Full commit detail with files + patches, returned by `GET
-/// /repos/{owner}/{repo}/commits/{sha}`. Used when the user drills
-/// into a commit from the Commits tab.
-#[derive(Debug, Clone)]
-pub struct CommitDetail {
-    pub sha: String,
-    pub author: String,
-    pub date: String,
-    pub message: String,
-    pub additions: u64,
-    pub deletions: u64,
-    pub files: Vec<PullFile>,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileStatus {
     Added,
@@ -1794,73 +1780,6 @@ fn delete_request(token: &str, url: &str) -> Result<(), String> {
         let body = resp.text().unwrap_or_default();
         Err(humanize_github_error(status, &body))
     }
-}
-
-/// Fetch one commit's full data (message body, author, files +
-/// patches). Used by the Commits-tab drill-down, gives us per-file
-/// diffs without going through the PR-files endpoint.
-pub fn fetch_commit_detail(
-    token: &str,
-    coords: &RepoCoords,
-    sha: &str,
-) -> Result<CommitDetail, String> {
-    let client = http_client()?;
-    let url = format!(
-        "https://api.github.com/repos/{}/{}/commits/{}",
-        coords.owner, coords.repo, sha
-    );
-    let resp = client
-        .get(&url)
-        .bearer_auth(token)
-        .header("Accept", "application/vnd.github+json")
-        .send_retrying()
-        .map_err(|e| format!("GitHub /commits: {}", e))?;
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().unwrap_or_default();
-        return Err(humanize_github_error(status, &body));
-    }
-    let body = resp.text().map_err(|e| format!("/commits read: {}", e))?;
-    let raw: ApiCommitFull =
-        serde_json::from_str(&body).map_err(|e| format!("/commits JSON: {}", e))?;
-    Ok(CommitDetail {
-        sha: raw.sha,
-        author: raw
-            .commit
-            .author
-            .as_ref()
-            .map(|a| a.name.clone())
-            .unwrap_or_default(),
-        date: raw
-            .commit
-            .author
-            .as_ref()
-            .map(|a| short_relative(&a.date))
-            .unwrap_or_default(),
-        message: raw.commit.message,
-        additions: raw.stats.as_ref().map(|s| s.additions).unwrap_or(0),
-        deletions: raw.stats.as_ref().map(|s| s.deletions).unwrap_or(0),
-        files: raw.files.into_iter().map(map_file).collect(),
-    })
-}
-
-#[derive(Deserialize)]
-struct ApiCommitFull {
-    #[serde(default)]
-    sha: String,
-    commit: ApiCommitInner,
-    #[serde(default)]
-    stats: Option<ApiCommitStats>,
-    #[serde(default)]
-    files: Vec<ApiPullFile>,
-}
-
-#[derive(Deserialize)]
-struct ApiCommitStats {
-    #[serde(default)]
-    additions: u64,
-    #[serde(default)]
-    deletions: u64,
 }
 
 // ─── Reactions ───────────────────────────────────────────────────

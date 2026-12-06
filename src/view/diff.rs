@@ -557,6 +557,16 @@ impl<'a> DiffView<'a> {
             }
         }
 
+        // `toggle_layout` lives in [scope.diff]: Tab, which the global
+        // keymap gives to the refs panel of the commit list.
+        if let Some("toggle_layout") = self.ctx.keybind.resolve_scoped(&["diff"], key) {
+            if let Some(warning) = self.ctx.toggle_diff_layout() {
+                self.tx.send(warning);
+            }
+            self.needs_rebuild = true;
+            return;
+        }
+
         let event = event_with_count.event;
         let count = event_with_count.count;
 
@@ -629,10 +639,6 @@ impl<'a> DiffView<'a> {
             }
             UserEvent::CycleFileNext => {
                 self.cycle_file(1);
-            }
-            UserEvent::DiffLayoutToggle => {
-                self.tx.send(self.ctx.toggle_diff_layout());
-                self.needs_rebuild = true;
             }
             UserEvent::CycleFilePrev => {
                 self.cycle_file(-1);
@@ -1221,8 +1227,20 @@ impl<'a> DiffView<'a> {
     /// The rows this page draws for its diff at `width` columns, in the diff
     /// mode in use. The commit detail panel shows them as its diff preview,
     /// so both look the same.
+    /// The preview cannot expand the unchanged lines, so it leaves out the
+    /// `show more` buttons (the `N lines unchanged` rows stay).
     pub fn preview_lines(&mut self, width: u16) -> Vec<Line<'static>> {
-        self.build_diff_lines(&Rect::new(0, 0, width, 1))
+        self.expand_buttons.clear();
+        let lines = self.build_diff_lines(&Rect::new(0, 0, width, 1));
+        let buttons: std::collections::HashSet<usize> =
+            self.expand_buttons.iter().map(|b| b.line_idx).collect();
+        self.expand_buttons.clear();
+        lines
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| !buttons.contains(i))
+            .map(|(_, line)| line)
+            .collect()
     }
 
     fn build_diff_lines(&mut self, diff_area: &Rect) -> Vec<Line<'static>> {
@@ -2850,11 +2868,20 @@ impl<'a> DiffView<'a> {
                 }
             }
         }
-        parts.push(if self.ctx.diff_mode().is_side_by_side() {
-            "|:unified"
+        let layout_key = self
+            .ctx
+            .keybind
+            .primary_scoped_key(&["diff"], "toggle_layout");
+        let layout_hint = if layout_key.is_empty() {
+            String::new()
+        } else if self.ctx.diff_mode().is_side_by_side() {
+            format!("{layout_key}:unified")
         } else {
-            "|:split"
-        });
+            format!("{layout_key}:split")
+        };
+        if !layout_hint.is_empty() {
+            parts.push(&layout_hint);
+        }
         parts.push("f:search");
         parts.push("b:blame");
         parts.push("H:history");
