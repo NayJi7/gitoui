@@ -5,7 +5,7 @@
 # from the release's checksum.txt, then regenerate .SRCINFO with
 # `makepkg --printsrcinfo > .SRCINFO`.
 pkgname=gitoui-bin
-pkgver=0.5.1
+pkgver=0.5.5
 pkgrel=1
 pkgdesc='Terminal Git client with an image-rendered commit graph and GitHub PRs'
 arch=('x86_64' 'aarch64')
@@ -19,8 +19,8 @@ source=("LICENSE-${pkgver}::https://raw.githubusercontent.com/NayJi7/gitoui/v${p
 source_x86_64=("gitoui-${pkgver}-x86_64.tar.gz::${url}/releases/download/v${pkgver}/gitoui-${pkgver}-x86_64-unknown-linux-musl.tar.gz")
 source_aarch64=("gitoui-${pkgver}-aarch64.tar.gz::${url}/releases/download/v${pkgver}/gitoui-${pkgver}-aarch64-unknown-linux-musl.tar.gz")
 sha256sums=('99d61b26cd4453bbc03103277ebb8ff89f7854eade50dbf20ac68b86c1b2be05')
-sha256sums_x86_64=('bd002803c926d82e09c74603a934af945bc3e7dbea3471aebe56a06611e31c8f')
-sha256sums_aarch64=('7c0c9ee9865854f3e679043239968951e8b5da3c4a6ba78dd8a5e0afc28b9b3b')
+sha256sums_x86_64=('07d2fe9448570f89961ce7afcdcaf2ac253926cd42015b461e8236c5704f9fda')
+sha256sums_aarch64=('36a6753d7d02ce193bee35fab0a509bba446ea4a77cda1e6d0088d861eb899a5')
 
 package() {
   install -Dm755 gitoui "${pkgdir}/usr/bin/gitoui"

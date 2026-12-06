@@ -12,23 +12,23 @@ class Gitoui < Formula
 
   on_macos do
     on_arm do
-      url "https://github.com/NayJi7/gitoui/releases/download/v0.5.1/gitoui-0.5.1-aarch64-apple-darwin.tar.gz"
-      sha256 "b04d73634a8535e8682a95f22eff2a01d1aa56d34bd3d9c0b9c562b5193e7a70"
+      url "https://github.com/NayJi7/gitoui/releases/download/v0.5.5/gitoui-0.5.5-aarch64-apple-darwin.tar.gz"
+      sha256 "27ec1048c88c5040f83726394d5010702ef785eb7ebdcfda8078b72011df9cfb"
     end
     on_intel do
-      url "https://github.com/NayJi7/gitoui/releases/download/v0.5.1/gitoui-0.5.1-x86_64-apple-darwin.tar.gz"
-      sha256 "556ddb20859cdfec8f14d25ffe3e396b8d8391e4ea5b5d8759a644acc4a080c0"
+      url "https://github.com/NayJi7/gitoui/releases/download/v0.5.5/gitoui-0.5.5-x86_64-apple-darwin.tar.gz"
+      sha256 "cf42a70dcdef2b979d5de3314da4b7b0d48fc00d0210a0082b60968b839f13c6"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/NayJi7/gitoui/releases/download/v0.5.1/gitoui-0.5.1-aarch64-unknown-linux-musl.tar.gz"
-      sha256 "7c0c9ee9865854f3e679043239968951e8b5da3c4a6ba78dd8a5e0afc28b9b3b"
+      url "https://github.com/NayJi7/gitoui/releases/download/v0.5.5/gitoui-0.5.5-aarch64-unknown-linux-musl.tar.gz"
+      sha256 "36a6753d7d02ce193bee35fab0a509bba446ea4a77cda1e6d0088d861eb899a5"
     end
     on_intel do
-      url "https://github.com/NayJi7/gitoui/releases/download/v0.5.1/gitoui-0.5.1-x86_64-unknown-linux-musl.tar.gz"
-      sha256 "bd002803c926d82e09c74603a934af945bc3e7dbea3471aebe56a06611e31c8f"
+      url "https://github.com/NayJi7/gitoui/releases/download/v0.5.5/gitoui-0.5.5-x86_64-unknown-linux-musl.tar.gz"
+      sha256 "07d2fe9448570f89961ce7afcdcaf2ac253926cd42015b461e8236c5704f9fda"
     end
   end
 
