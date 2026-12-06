@@ -2,9 +2,11 @@
 # work. Security alerts are surfaced automatically (configured in repo
 # settings, not here); this file drives the monthly version-bump PRs.
 #
-# Once a month, one PR per ecosystem: every update of that ecosystem,
-# major ones included, lands in a single group, so master gets few
-# dependency commits instead of a weekly trickle of branches.
+# Once a month, one PR per ecosystem with its minor and patch updates, so
+# master gets few dependency commits instead of a weekly trickle of
+# branches. Major versions of crates and npm packages are left out: they
+# break APIs (bincode 3 would change the cache format, ansi-to-tui 9 needs
+# a newer ratatui), so each one is a change made on purpose, by hand.
 version: 2
 
 updates:
@@ -31,10 +33,13 @@ updates:
     ignore:
       - dependency-name: "ratatui*"
       - dependency-name: "tui-input"
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     groups:
-      cargo-all:
-        patterns:
-          - "*"
+      cargo-minor-patch:
+        update-types:
+          - minor
+          - patch
 
   # Astro / Starlight site under docs/.
   - package-ecosystem: npm
@@ -50,10 +55,14 @@ updates:
     labels:
       - dependencies
       - docs
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     groups:
-      npm-all:
-        patterns:
-          - "*"
+      npm-minor-patch:
+        update-types:
+          - minor
+          - patch
 
   # GitHub Actions pinned by SHA: Dependabot will keep the SHAs +
   # version comments in sync with upstream tags.
