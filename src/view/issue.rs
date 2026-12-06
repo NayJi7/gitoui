@@ -251,16 +251,16 @@ struct ReactionPicker {
 /// issue mentions #N) and backward refs (#N mentioned this issue
 /// via timeline cross-references).
 #[derive(Debug, Clone)]
-struct ReferenceRow {
-    number: u64,
-    title: String,
-    is_pr: bool,
-    state_label: String,
-    direction: RefDirection,
+pub(crate) struct ReferenceRow {
+    pub(crate) number: u64,
+    pub(crate) title: String,
+    pub(crate) is_pr: bool,
+    pub(crate) state_label: String,
+    pub(crate) direction: RefDirection,
 }
 
 #[derive(Debug, Clone, Copy)]
-enum RefDirection {
+pub(crate) enum RefDirection {
     /// This issue's body or comments mention the row's `#N`.
     Forward,
     /// The row's `#N` mentions this issue (cross-referenced event).
@@ -4618,11 +4618,7 @@ impl<'a> IssuesView<'a> {
                             number: n,
                             title: pr.title.clone(),
                             is_pr: true,
-                            state_label: match pr.state {
-                                crate::github::pr::PullState::Open => "OPEN".into(),
-                                crate::github::pr::PullState::Closed => "CLOSED".into(),
-                                crate::github::pr::PullState::Merged => "MERGED".into(),
-                            },
+                            state_label: pr_state_label(pr.state),
                             direction: RefDirection::Forward,
                         });
                     }
@@ -4632,10 +4628,7 @@ impl<'a> IssuesView<'a> {
                             number: n,
                             title: iss.title.clone(),
                             is_pr: false,
-                            state_label: match iss.state {
-                                IssueState::Open => "OPEN".into(),
-                                IssueState::Closed => "CLOSED".into(),
-                            },
+                            state_label: issue_state_label(iss.state),
                             direction: RefDirection::Forward,
                         });
                     }
@@ -4666,20 +4659,13 @@ impl<'a> IssuesView<'a> {
                             self.mention_pr_cache
                                 .iter()
                                 .find(|p| p.number == *n)
-                                .map(|p| match p.state {
-                                    crate::github::pr::PullState::Open => "OPEN".into(),
-                                    crate::github::pr::PullState::Closed => "CLOSED".into(),
-                                    crate::github::pr::PullState::Merged => "MERGED".into(),
-                                })
+                                .map(|p| pr_state_label(p.state))
                                 .unwrap_or_else(|| "?".into())
                         } else {
                             self.items
                                 .iter()
                                 .find(|i| i.number == *n)
-                                .map(|i| match i.state {
-                                    IssueState::Open => "OPEN".into(),
-                                    IssueState::Closed => "CLOSED".into(),
-                                })
+                                .map(|i| issue_state_label(i.state))
                                 .unwrap_or_else(|| "?".into())
                         };
                         out.push(ReferenceRow {
@@ -4740,85 +4726,7 @@ impl<'a> IssuesView<'a> {
         let mut row_rects: Vec<Rect> = Vec::new();
         for (i, r) in refs.iter().enumerate() {
             let is_sel = i == self.references_hovered;
-            let kind_fg = if r.is_pr {
-                theme.list_hash_fg
-            } else {
-                theme.list_ref_stash_fg
-            };
-            let state_fg = match r.state_label.as_str() {
-                "OPEN" => theme.status_success_fg,
-                "CLOSED" => theme.status_error_fg,
-                "MERGED" => MERGED_PURPLE,
-                _ => theme.detail_label_fg,
-            };
-            let dir_glyph = match r.direction {
-                RefDirection::Forward => "→",
-                RefDirection::Backward => "←",
-            };
-            let dir_tooltip = match r.direction {
-                // Direction is informational: forward = the active
-                // issue references this row; backward = this row
-                // referenced the active issue.
-                RefDirection::Forward => "refs",
-                RefDirection::Backward => "ref'd",
-            };
-            let mut spans: Vec<Span<'static>> = vec![
-                Span::styled(
-                    if is_sel { "▶ " } else { "  " },
-                    Style::default().fg(theme.list_head_fg),
-                ),
-                Span::styled(
-                    format!(" {} ", dir_glyph),
-                    Style::default().fg(theme.detail_label_fg),
-                ),
-                Span::styled(
-                    if r.is_pr { "PR  " } else { "ISS " },
-                    Style::default().fg(kind_fg).add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    format!("{:>w$}", r.state_label, w = 6),
-                    Style::default().fg(state_fg).add_modifier(Modifier::BOLD),
-                ),
-                Span::raw("  "),
-                Span::styled(
-                    format!("#{:width$}", r.number, width = max_num_w),
-                    Style::default().fg(kind_fg).add_modifier(Modifier::BOLD),
-                ),
-                Span::raw("  "),
-            ];
-            let fixed = spans
-                .iter()
-                .map(|s| crate::text_fit::width(&s.content))
-                .sum::<usize>()
-                + crate::text_fit::width(dir_tooltip)
-                + 4;
-            let title_budget = (area.width as usize).saturating_sub(fixed).max(10);
-            spans.push(Span::styled(
-                fit_cell(&r.title, title_budget),
-                Style::default().fg(theme.fg).add_modifier(if is_sel {
-                    Modifier::BOLD
-                } else {
-                    Modifier::empty()
-                }),
-            ));
-            spans.push(Span::raw("  "));
-            spans.push(Span::styled(
-                dir_tooltip.to_string(),
-                Style::default()
-                    .fg(theme.detail_label_fg)
-                    .add_modifier(Modifier::DIM),
-            ));
-            // Selection bg painted manually per-span so the leading
-            // markers still get their own fg.
-            if is_sel {
-                let sel_bg = theme.list_selected_bg;
-                for span in spans.iter_mut() {
-                    if span.style.bg.is_none() {
-                        span.style = span.style.bg(sel_bg);
-                    }
-                }
-            }
-            lines.push(Line::from(spans));
+            lines.push(reference_line(theme, r, is_sel, max_num_w, area.width));
             row_rects.push(Rect::new(area.x, area.y + i as u16, area.width, 1));
         }
         f.render_widget(Paragraph::new(lines), area);
@@ -5496,6 +5404,114 @@ impl<'a> IssuesView<'a> {
     }
 }
 
+/// One row of a References tab (Issues and PRs share it): selection
+/// marker, direction arrow, kind, state, `#N`, title and a dim
+/// "refs" / "ref'd" tag.
+pub(crate) fn reference_line(
+    theme: &crate::color::ColorTheme,
+    r: &ReferenceRow,
+    is_sel: bool,
+    max_num_w: usize,
+    width: u16,
+) -> Line<'static> {
+    let kind_fg = if r.is_pr {
+        theme.list_hash_fg
+    } else {
+        theme.list_ref_stash_fg
+    };
+    let state_fg = match r.state_label.as_str() {
+        "OPEN" => theme.status_success_fg,
+        "CLOSED" => theme.status_error_fg,
+        "MERGED" => MERGED_PURPLE,
+        _ => theme.detail_label_fg,
+    };
+    let dir_glyph = match r.direction {
+        RefDirection::Forward => "→",
+        RefDirection::Backward => "←",
+    };
+    let dir_tooltip = match r.direction {
+        // Direction is informational: forward = the active
+        // issue references this row; backward = this row
+        // referenced the active issue.
+        RefDirection::Forward => "refs",
+        RefDirection::Backward => "ref'd",
+    };
+    let mut spans: Vec<Span<'static>> = vec![
+        Span::styled(
+            if is_sel { "▶ " } else { "  " },
+            Style::default().fg(theme.list_head_fg),
+        ),
+        Span::styled(
+            format!(" {} ", dir_glyph),
+            Style::default().fg(theme.detail_label_fg),
+        ),
+        Span::styled(
+            if r.is_pr { "PR  " } else { "ISS " },
+            Style::default().fg(kind_fg).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!("{:>w$}", r.state_label, w = 6),
+            Style::default().fg(state_fg).add_modifier(Modifier::BOLD),
+        ),
+        Span::raw("  "),
+        Span::styled(
+            format!("#{:<width$}", r.number, width = max_num_w),
+            Style::default().fg(kind_fg).add_modifier(Modifier::BOLD),
+        ),
+        Span::raw("  "),
+    ];
+    let fixed = spans
+        .iter()
+        .map(|s| crate::text_fit::width(&s.content))
+        .sum::<usize>()
+        + crate::text_fit::width(dir_tooltip)
+        + 4;
+    let title_budget = (width as usize).saturating_sub(fixed).max(10);
+    spans.push(Span::styled(
+        fit_cell(&r.title, title_budget),
+        Style::default().fg(theme.fg).add_modifier(if is_sel {
+            Modifier::BOLD
+        } else {
+            Modifier::empty()
+        }),
+    ));
+    spans.push(Span::raw("  "));
+    spans.push(Span::styled(
+        dir_tooltip.to_string(),
+        Style::default()
+            .fg(theme.detail_label_fg)
+            .add_modifier(Modifier::DIM),
+    ));
+    // Selection bg painted manually per-span so the leading
+    // markers still get their own fg.
+    if is_sel {
+        let sel_bg = theme.list_selected_bg;
+        for span in spans.iter_mut() {
+            if span.style.bg.is_none() {
+                span.style = span.style.bg(sel_bg);
+            }
+        }
+    }
+    Line::from(spans)
+}
+
+/// Label shown in the state column of a References row for an issue.
+pub(crate) fn issue_state_label(state: IssueState) -> String {
+    match state {
+        IssueState::Open => "OPEN".into(),
+        IssueState::Closed => "CLOSED".into(),
+    }
+}
+
+/// Label shown in the state column of a References row for a PR.
+pub(crate) fn pr_state_label(state: crate::github::pr::PullState) -> String {
+    match state {
+        crate::github::pr::PullState::Open => "OPEN".into(),
+        crate::github::pr::PullState::Closed => "CLOSED".into(),
+        crate::github::pr::PullState::Merged => "MERGED".into(),
+    }
+}
+
 /// Scan a free-form text blob for `#N` references and return the
 /// list of resolved numbers (deduplicated, order-preserved). Same
 /// left/right boundary rules as the comment styling, `foo#42` and
@@ -5517,6 +5533,23 @@ fn walk_chars(s: &str, start: usize, count: usize) -> usize {
     pos
 }
 
+/// True when the `#N` at `text[start..end]` is the text of an explicit
+/// link, `<a href="...">#N</a>` or `[#N](...)`. Such a link goes where
+/// its URL says, often another repository (the release notes quoted in
+/// Dependabot PRs), so it is not a reference to this repository.
+fn is_link_text(text: &str, start: usize, end: usize) -> bool {
+    let before = &text[..start];
+    let after = &text[end..];
+    if before.ends_with('[') && after.starts_with("](") {
+        return true;
+    }
+    if let Some(tag_start) = before.strip_suffix('>').and_then(|b| b.rfind('<')) {
+        let tag = &before[tag_start..];
+        return (tag.starts_with("<a ") || tag == "<a>") && after.starts_with("</a>");
+    }
+    false
+}
+
 pub(crate) fn extract_hash_refs(text: &str) -> Vec<u64> {
     let bytes = text.as_bytes();
     let mut out: Vec<u64> = Vec::new();
@@ -5536,6 +5569,10 @@ pub(crate) fn extract_hash_refs(text: &str) -> Vec<u64> {
                 }
                 if j > i + 1 {
                     let right_ok = j == bytes.len() || !bytes[j].is_ascii_alphanumeric();
+                    if right_ok && is_link_text(text, i, j) {
+                        i = j;
+                        continue;
+                    }
                     if right_ok {
                         if let Ok(n) = text[i + 1..j].parse::<u64>() {
                             if seen.insert(n) {
@@ -6478,4 +6515,17 @@ fn timeline_event_line(
         Style::default().fg(theme.list_date_fg),
     ));
     (Line::from(spans), actor_col)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extract_hash_refs;
+
+    #[test]
+    fn hash_refs_skip_the_text_of_explicit_links() {
+        let text = "Fixes #12 and (#7).\n\
+            Upstream (<a href=\"https://github.com/other/repo/issues/19\">#19</a>)\n\
+            and [#2717](https://github.com/nix-rust/nix/pull/2717), see <b>#5</b>.";
+        assert_eq!(extract_hash_refs(text), vec![12, 7, 5]);
+    }
 }

@@ -252,7 +252,13 @@ pub enum AppEvent {
     /// fetched in the background so PR comments can colour `#N`
     /// references AND the `#` autocomplete popup has titles to show.
     PrMentionIssuesFetched {
-        issues: Vec<(u64, String)>,
+        issues: Vec<(u64, String, crate::github::issue::IssueState)>,
+    },
+    /// PR's GitHub timeline finished loading. Feeds the References tab
+    /// with the issues and PRs that mention this PR.
+    PrTimelineFetched {
+        number: u64,
+        result: Result<Vec<crate::github::issue::TimelineEvent>, String>,
     },
     /// Issue view: reaction add succeeded, carries the new
     /// reaction's id so the view can record `(kind, id)` against

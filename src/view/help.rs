@@ -1008,9 +1008,12 @@ fn sections(kb: &KeyBinds) -> Vec<HelpSection> {
                 lit("Detail", ""),
                 lit(
                     "Left / Right",
-                    "Switch tab (Conversation / Files / Commits / References)",
+                    "Switch tab (Conversation / Commits / Checks / Files / References)",
                 ),
-                lit("↵", "Drill into focused file or commit row"),
+                lit(
+                    "↵",
+                    "Open the focused commit, file, check or reference (Conversation: first #N ref)",
+                ),
                 lit("Esc", "Back to the list, then close"),
                 ss(kb, &["pr"], "reload", "Reload PR"),
                 ss(kb, &["pr"], "open_in_browser", "Open PR in browser"),

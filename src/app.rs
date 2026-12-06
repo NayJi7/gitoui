@@ -2057,6 +2057,11 @@ impl App<'_> {
                             view.on_mention_issues_fetched(issues);
                         }
                     }
+                    AppEvent::PrTimelineFetched { number, result } => {
+                        if let View::PullRequests(ref mut view) = self.view {
+                            view.on_timeline_fetched(number, result);
+                        }
+                    }
                     AppEvent::IssueReactionApplied {
                         issue_number,
                         target_idx,
