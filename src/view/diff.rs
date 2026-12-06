@@ -2836,38 +2836,44 @@ impl<'a> DiffView<'a> {
         }
     }
 
+    /// Footer hint for the keys that move to the previous / next file of
+    /// the commit, with the keys the user bound: `-/+:prev/next-file` in
+    /// the middle of the list, only the one that applies at either end.
+    fn file_cycle_hint(&self) -> String {
+        if self.all_file_paths.is_empty() {
+            return String::new();
+        }
+        let is_staged = self.title.contains("(staged)");
+        let current = self
+            .title
+            .strip_prefix("Diff (staged): ")
+            .or_else(|| self.title.strip_prefix("Diff (unstaged): "))
+            .or_else(|| self.title.strip_prefix("Diff: "))
+            .unwrap_or("");
+        let position = if self.commit_hash.is_empty() {
+            self.all_file_paths
+                .iter()
+                .position(|(p, s)| p == current && *s == is_staged)
+        } else {
+            self.all_file_paths.iter().position(|(p, _)| p == current)
+        };
+        let Some(idx) = position else {
+            return String::new();
+        };
+        let kb = &self.ctx.keybind;
+        let prev = Some(kb.primary_global_key(UserEvent::CycleFilePrev))
+            .filter(|k| idx > 0 && !k.is_empty());
+        let next = Some(kb.primary_global_key(UserEvent::CycleFileNext))
+            .filter(|k| idx + 1 < self.all_file_paths.len() && !k.is_empty());
+        match (prev, next) {
+            (Some(p), Some(n)) => format!("{p}/{n}:prev/next-file"),
+            (Some(p), None) => format!("{p}:prev-file"),
+            (None, Some(n)) => format!("{n}:next-file"),
+            (None, None) => String::new(),
+        }
+    }
+
     pub fn footer_hint(&self) -> String {
-        let mut parts = Vec::new();
-        if !self.expand_buttons.is_empty() {
-            parts.push("⇆:buttons");
-            parts.push("↵:expand");
-        }
-        if !self.all_file_paths.is_empty() {
-            let is_staged = self.title.contains("(staged)");
-            let current = self
-                .title
-                .strip_prefix("Diff (staged): ")
-                .or_else(|| self.title.strip_prefix("Diff (unstaged): "))
-                .or_else(|| self.title.strip_prefix("Diff: "))
-                .unwrap_or("");
-
-            let position = if self.commit_hash.is_empty() {
-                self.all_file_paths
-                    .iter()
-                    .position(|(p, s)| p == current && *s == is_staged)
-            } else {
-                self.all_file_paths.iter().position(|(p, _)| p == current)
-            };
-
-            if let Some(idx) = position {
-                if idx > 0 {
-                    parts.push("-:prev-file");
-                }
-                if idx + 1 < self.all_file_paths.len() {
-                    parts.push("+:next-file");
-                }
-            }
-        }
         let layout_key = self
             .ctx
             .keybind
@@ -2879,8 +2885,18 @@ impl<'a> DiffView<'a> {
         } else {
             format!("{layout_key}:split")
         };
+        let file_hint = self.file_cycle_hint();
+
+        let mut parts = Vec::new();
+        if !self.expand_buttons.is_empty() {
+            parts.push("⇆:buttons");
+            parts.push("↵:expand");
+        }
         if !layout_hint.is_empty() {
             parts.push(&layout_hint);
+        }
+        if !file_hint.is_empty() {
+            parts.push(&file_hint);
         }
         parts.push("f:search");
         parts.push("b:blame");
