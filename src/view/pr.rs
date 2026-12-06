@@ -8268,50 +8268,6 @@ impl EnhancedDiffPalette {
 /// Render a parsed patch into ratatui lines using the user's active
 /// diff mode. The width is needed to know how much room each side
 /// gets in the side-by-side modes; it's ignored by raw + enhanced.
-/// Render a diff loaded from the local repository (`git diff`) with the same
-/// code as a pull request patch. Used by the diff preview of the commit
-/// detail panel.
-pub(crate) fn render_diff_entry_lines(
-    entry: &crate::git::diff::DiffEntry,
-    mode: crate::config::DiffMode,
-    theme: &crate::color::ColorTheme,
-    width: usize,
-) -> Vec<Line<'static>> {
-    use crate::git::diff::DiffLineType;
-    let hunks: Vec<PatchHunk> = entry
-        .hunks
-        .iter()
-        .map(|h| PatchHunk {
-            old_start: h.old_start,
-            new_start: h.new_start,
-            header_extra: h
-                .lines
-                .iter()
-                .find(|l| l.line_type == DiffLineType::HunkHeader)
-                .and_then(|l| l.content.splitn(3, "@@").nth(2))
-                .map(|extra| extra.trim().to_string())
-                .unwrap_or_default(),
-            lines: h
-                .lines
-                .iter()
-                .filter_map(|l| {
-                    let kind = match l.line_type {
-                        DiffLineType::Context => PatchLineKind::Context,
-                        DiffLineType::Addition => PatchLineKind::Add,
-                        DiffLineType::Deletion => PatchLineKind::Delete,
-                        _ => return None,
-                    };
-                    Some(PatchLine {
-                        kind,
-                        text: l.content.clone(),
-                    })
-                })
-                .collect(),
-        })
-        .collect();
-    render_patch_lines(&hunks, mode, theme, width)
-}
-
 fn render_patch_lines(
     hunks: &[PatchHunk],
     mode: crate::config::DiffMode,

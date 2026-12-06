@@ -1218,6 +1218,13 @@ impl<'a> DiffView<'a> {
         self.build_diff_lines(&dummy_area).len()
     }
 
+    /// The rows this page draws for its diff at `width` columns, in the diff
+    /// mode in use. The commit detail panel shows them as its diff preview,
+    /// so both look the same.
+    pub fn preview_lines(&mut self, width: u16) -> Vec<Line<'static>> {
+        self.build_diff_lines(&Rect::new(0, 0, width, 1))
+    }
+
     fn build_diff_lines(&mut self, diff_area: &Rect) -> Vec<Line<'static>> {
         // Reset hunk row tracking, populated per-mode (currently only Raw
         // tracks precisely; the other modes can be wired up later).

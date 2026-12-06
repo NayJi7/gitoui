@@ -15,7 +15,7 @@ use crate::{
     event::{AppEvent, DialogKind, Sender, UserEvent, UserEventWithCount},
     git::diff::DiffEntry,
     git::{Commit, CommitHash, CommitType, FileChange, Ref, Repository},
-    view::{ListRefreshViewContext, RefreshViewContext},
+    view::{diff::DiffView, ListRefreshViewContext, RefreshViewContext},
     widget::{
         commit_detail::{CommitDetail, CommitDetailState, DiffPreview},
         commit_list::{CommitList, CommitListState},
@@ -105,6 +105,18 @@ pub(crate) fn render_pr_origin_note(
     );
 }
 
+/// The diff preview of one file: drawn by the diff page itself, so it looks
+/// the same, its rows kept for the width and diff mode they were built for.
+#[derive(Debug)]
+enum PreviewDiff<'a> {
+    Diff {
+        page: Box<DiffView<'a>>,
+        rows: Option<(u16, crate::config::DiffMode, Vec<Line<'static>>)>,
+    },
+    /// No diff to show, and why.
+    Missing(String),
+}
+
 #[derive(Debug)]
 pub struct DetailView<'a> {
     commit_list_state: Option<CommitListState<'a>>,
@@ -126,7 +138,7 @@ pub struct DetailView<'a> {
 
     /// Diffs loaded for the preview of the right half, by file path, all of
     /// the commit `preview_hash`: going back to a file does not run git again.
-    preview_cache: rustc_hash::FxHashMap<String, Result<DiffEntry, String>>,
+    preview_cache: rustc_hash::FxHashMap<String, PreviewDiff<'a>>,
     preview_hash: String,
     /// The (commit, file) previewed last: another one starts at the top.
     preview_shown: Option<(String, String)>,
@@ -476,10 +488,29 @@ impl<'a> DetailView<'a> {
             .as_list_state()
             .graph_color_of(&self.commit.commit_hash);
         let preview_path = self.load_preview();
+        // The preview rows, built by the diff page for the width of the right
+        // half (less its border and padding) and the diff mode in use.
+        let width = self.detail_widget().columns(detail_area)[1]
+            .width
+            .saturating_sub(2);
+        let mode = self.ctx.diff_mode();
+        if let Some(PreviewDiff::Diff { page, rows }) = preview_path
+            .as_deref()
+            .and_then(|path| self.preview_cache.get_mut(path))
+        {
+            if rows.as_ref().map(|(w, m, _)| (*w, *m)) != Some((width, mode)) {
+                *rows = Some((width, mode, page.preview_lines(width)));
+            }
+        }
         let preview = preview_path.as_deref().and_then(|path| {
             self.preview_cache.get(path).map(|diff| DiffPreview {
                 path,
-                diff: diff.as_ref().map_err(String::as_str),
+                diff: match diff {
+                    PreviewDiff::Diff { rows, .. } => {
+                        Ok(rows.as_ref().map(|(_, _, r)| r.as_slice()).unwrap_or(&[]))
+                    }
+                    PreviewDiff::Missing(why) => Err(why.as_str()),
+                },
             })
         });
         let commit_detail = CommitDetail::new(
@@ -492,6 +523,7 @@ impl<'a> DetailView<'a> {
         )
         .with_graph_color(graph_color)
         .with_pr_origin(self.pr_origin.as_ref().map(|o| o.number))
+        .with_diff_layout(self.ctx.detail_panel() == DetailPanel::Diff)
         .with_diff_preview(preview);
         f.render_stateful_widget(commit_detail, detail_area, &mut self.commit_detail_state);
     }
@@ -634,7 +666,7 @@ impl<'a> DetailView<'a> {
         }
 
         // Check if click is in action bar area (right 40%)
-        let action_bar_x = detail_area.x + (detail_area.width as f32 * 0.6) as u16;
+        let action_bar_x = self.side_x(detail_area);
         if col >= action_bar_x && self.ctx.detail_panel() == DetailPanel::Diff {
             // A click on the preview opens the full diff of that file.
             self.open_selected_file_diff();
@@ -683,8 +715,7 @@ impl<'a> DetailView<'a> {
             return;
         };
         let detail_y = detail_area.y as usize;
-        self.mouse_on_side =
-            row >= detail_y && col >= detail_area.x + (detail_area.width as f32 * 0.6) as u16;
+        self.mouse_on_side = row >= detail_y && col >= self.side_x(detail_area);
 
         if row < detail_y {
             freeze_selection(&mut self.commit_detail_state);
@@ -693,7 +724,7 @@ impl<'a> DetailView<'a> {
         }
 
         // Check if hover is in action bar area (right 40%)
-        let action_bar_x = detail_area.x + (detail_area.width as f32 * 0.6) as u16;
+        let action_bar_x = self.side_x(detail_area);
         if col >= action_bar_x {
             let action_bar_row = (row - detail_y).saturating_sub(4);
             self.commit_detail_state.hovered_action =
@@ -914,10 +945,24 @@ impl<'a> DetailView<'a> {
         }
         if !self.preview_cache.contains_key(&path) {
             let diff = if crate::git::diff::is_binary_extension(&path) {
-                Err("Binary file: no diff to show".to_string())
+                PreviewDiff::Missing("Binary file: no diff to show".to_string())
             } else {
-                DiffEntry::load_for_file(&self.ctx.repo_path, &hash, &path)
-                    .map_err(|_| "No changes to show".to_string())
+                match DiffEntry::load_for_file(&self.ctx.repo_path, &hash, &path) {
+                    Ok(entry) => PreviewDiff::Diff {
+                        page: Box::new(DiffView::new(
+                            None,
+                            vec![entry],
+                            self.ctx.clone(),
+                            self.tx.clone(),
+                            format!("Diff: {path}"),
+                            hash.clone(),
+                            Vec::new(),
+                            self.ctx.repo_path.clone(),
+                        )),
+                        rows: None,
+                    },
+                    Err(_) => PreviewDiff::Missing("No changes to show".to_string()),
+                }
             };
             self.preview_cache.insert(path.clone(), diff);
         }
@@ -954,13 +999,8 @@ impl<'a> DetailView<'a> {
         }
     }
 
-    /// The row of the commit panel where the list of changed files starts.
-    /// It is the widget itself that says so: wrapped values move it with the
-    /// width of the panel.
-    fn compute_changes_start_line(&self) -> usize {
-        let Some(area) = self.detail_area else {
-            return 0;
-        };
+    /// The panel widget for the mouse maths, laid out like the one drawn.
+    fn detail_widget(&self) -> CommitDetail<'_> {
         CommitDetail::new(
             &self.commit,
             &self.changes,
@@ -969,6 +1009,21 @@ impl<'a> DetailView<'a> {
             self.head_branch_name.clone(),
             self.is_head_commit(),
         )
-        .changes_start_in(area)
+        .with_diff_layout(self.ctx.detail_panel() == DetailPanel::Diff)
+    }
+
+    /// First column of the right half (diff or git actions).
+    fn side_x(&self, detail_area: Rect) -> u16 {
+        self.detail_widget().columns(detail_area)[1].x
+    }
+
+    /// The row of the commit panel where the list of changed files starts.
+    /// It is the widget itself that says so: wrapped values move it with the
+    /// width of the panel.
+    fn compute_changes_start_line(&self) -> usize {
+        let Some(area) = self.detail_area else {
+            return 0;
+        };
+        self.detail_widget().changes_start_in(area)
     }
 }

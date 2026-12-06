@@ -137,13 +137,17 @@ pub struct CommitDetail<'a> {
     pr_origin: Option<u64>,
     /// When set, the right half shows this diff instead of the git actions.
     diff_preview: Option<DiffPreview<'a>>,
+    /// The right half shows a diff: the left one only takes the width its
+    /// contents need, and the diff gets the rest.
+    diff_layout: bool,
 }
 
 /// The diff of the selected file, for the right half of the panel.
 pub struct DiffPreview<'a> {
     pub path: &'a str,
-    /// The diff, or why there is none (binary file, git error).
-    pub diff: Result<&'a crate::git::diff::DiffEntry, &'a str>,
+    /// The rows of the diff as the diff page draws them, or why there is
+    /// none (binary file, git error).
+    pub diff: Result<&'a [Line<'static>], &'a str>,
 }
 
 impl<'a> CommitDetail<'a> {
@@ -165,12 +169,21 @@ impl<'a> CommitDetail<'a> {
             graph_color: None,
             pr_origin: None,
             diff_preview: None,
+            diff_layout: false,
         }
     }
 
     /// Show the diff of the selected file in the right half.
     pub fn with_diff_preview(mut self, preview: Option<DiffPreview<'a>>) -> Self {
+        self.diff_layout |= preview.is_some();
         self.diff_preview = preview;
+        self
+    }
+
+    /// Lay the panel out for a diff in the right half, even without one to
+    /// show yet (the mouse maths of the detail view use it).
+    pub fn with_diff_layout(mut self, diff_layout: bool) -> Self {
+        self.diff_layout = diff_layout;
         self
     }
 
@@ -244,9 +257,7 @@ impl StatefulWidget for CommitDetail<'_> {
     type State = CommitDetailState;
 
     fn render(self, area: Rect, buf: &mut Buffer, state: &mut Self::State) {
-        let [content_area, action_bar_area] =
-            Layout::horizontal([Constraint::Percentage(60), Constraint::Percentage(40)])
-                .areas(area);
+        let [content_area, action_bar_area] = self.columns(area);
 
         // Left panel: top border forms the horizontal separator
         let content_block = Block::default()
@@ -358,19 +369,70 @@ impl StatefulWidget for CommitDetail<'_> {
 const LABEL_WIDTH: u16 = 12;
 use crate::text_fit::{wrap_line, VALUE_PADDING};
 
-/// Width of the value column when the panel is drawn in `area`. The detail
-/// view needs it to find the rows of the file list for the mouse.
-pub fn value_column_width(area: Rect) -> u16 {
-    let [content_area, _] =
-        Layout::horizontal([Constraint::Percentage(60), Constraint::Percentage(40)]).areas(area);
-    content_area.width.saturating_sub(LABEL_WIDTH)
-}
+/// Narrowest left half next to a diff, so a short commit does not squeeze
+/// its labels and values against the border.
+const MIN_LEFT_WIDTH_BESIDE_DIFF: u16 = 50;
 
 impl CommitDetail<'_> {
+    /// The left half (commit details) and the right half (diff or git
+    /// actions) of the panel drawn in `area`. Beside the git actions the
+    /// split stays 60/40. Beside a diff the left half takes the width its
+    /// contents need, at most those 60%, and the diff gets the rest.
+    pub fn columns(&self, area: Rect) -> [Rect; 2] {
+        let sixty = (area.width as u32 * 60 / 100) as u16;
+        if !self.diff_layout {
+            return Layout::horizontal([Constraint::Percentage(60), Constraint::Percentage(40)])
+                .areas(area);
+        }
+        let needed = LABEL_WIDTH as usize + self.natural_value_width() + 1;
+        let left = (needed.min(u16::MAX as usize) as u16)
+            .max(MIN_LEFT_WIDTH_BESIDE_DIFF)
+            .min(sixty);
+        Layout::horizontal([Constraint::Length(left), Constraint::Min(0)]).areas(area)
+    }
+
+    /// Width the value column needs to show every value on one row (the
+    /// body keeps its own line breaks).
+    fn natural_value_width(&self) -> usize {
+        let line_width = |l: &Line<'_>| l.width();
+        let avatar_enabled = self.ctx.avatar_manager.lock().unwrap().is_enabled();
+        let author_prefix: &'static str = if avatar_enabled { "   " } else { "" };
+        let mut lines = vec![
+            self.author_line(author_prefix),
+            self.author_date_line(),
+            self.committer_line(),
+            self.committer_date_line(),
+            self.sha_line(),
+            Line::from(self.commit.commit_message.as_str()),
+        ];
+        if has_parent(self.commit) {
+            lines.push(self.parents_line());
+        }
+        if has_refs(self.refs) {
+            lines.push(self.refs_line());
+        }
+        let body = self
+            .commit
+            .body
+            .lines()
+            .map(crate::text_fit::width)
+            .max()
+            .unwrap_or(0);
+        lines
+            .iter()
+            .chain(self.changes_lines(usize::MAX / 2).iter())
+            .map(line_width)
+            .max()
+            .unwrap_or(0)
+            .max(body)
+            + VALUE_PADDING
+    }
+
     /// The row of the value column where the list of changed files starts,
     /// for a panel drawn in `area` (the mouse maps a click to a file with it).
     pub fn changes_start_in(&self, area: Rect) -> usize {
-        self.contents(value_column_width(area)).2
+        let [left, _] = self.columns(area);
+        self.contents(left.width.saturating_sub(LABEL_WIDTH)).2
     }
 
     fn render_labels_paragraph(&self, lines: Vec<Line>, area: Rect, buf: &mut Buffer) {
@@ -468,19 +530,12 @@ impl CommitDetail<'_> {
         let body = Block::default()
             .padding(Padding::new(1, 0, 0, 0))
             .inner(body_area);
-        // The panel is too narrow for two columns: always the unified layout.
-        let mode = match self.ctx.diff_mode() {
-            m if m.is_side_by_side() => m.toggled_layout(),
-            m => m,
-        };
         let lines = match preview.diff {
-            Ok(entry) if entry.hunks.is_empty() => vec![Line::styled(
+            Ok([]) => vec![Line::styled(
                 "No changes to show",
                 Style::default().fg(theme.detail_label_fg),
             )],
-            Ok(entry) => {
-                crate::view::pr::render_diff_entry_lines(entry, mode, theme, body.width as usize)
-            }
+            Ok(rows) => rows.to_vec(),
             Err(why) => vec![Line::styled(
                 why.to_string(),
                 Style::default().fg(theme.detail_label_fg),
