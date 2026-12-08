@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use ratatui::{
     crossterm::event::KeyEvent,
-    layout::{Constraint, Layout, Rect},
+    layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Paragraph, Wrap},
@@ -605,9 +605,21 @@ impl<'a> DetailView<'a> {
     }
 
     fn split_areas(&self, area: Rect) -> [Rect; 2] {
-        let detail_height =
-            crate::view::adaptive_detail_height(area.height, self.ctx.ui_config.detail.height, 5);
-        Layout::vertical([Constraint::Min(0), Constraint::Length(detail_height)]).areas(area)
+        self.ctx.split_panel_view(area)
+    }
+
+    /// Where the borders of the panel are with the sizes in use now, in the
+    /// view as last drawn: keys read in one go each move them from where the
+    /// one before left them.
+    pub fn panel_geometry(&self) -> Option<crate::view::panel_layout::PanelGeometry> {
+        let view = self.list_area?.union(self.detail_area?);
+        let [_, panel] = self.split_areas(view);
+        Some(crate::view::panel_layout::PanelGeometry {
+            view,
+            panel,
+            left_width: self.detail_widget().columns(panel)[0].width,
+            has_graph: true,
+        })
     }
 
     pub fn select_older_commit(&mut self, repository: &Repository) {
@@ -745,8 +757,9 @@ impl<'a> DetailView<'a> {
             return;
         }
         if col >= action_bar_x {
-            let action_bar_row = (row - detail_y).saturating_sub(4);
-            if let Some(action_idx) = self.action_index_at_row(action_bar_row) {
+            // The border, the title and its underline are not actions.
+            let action_bar_row = (row - detail_y).checked_sub(4);
+            if let Some(action_idx) = action_bar_row.and_then(|r| self.action_index_at_row(r)) {
                 self.execute_action(action_idx);
             }
             return;
@@ -815,10 +828,10 @@ impl<'a> DetailView<'a> {
         // Check if hover is in action bar area (right 40%)
         let action_bar_x = self.side_x(detail_area);
         if col >= action_bar_x {
-            let action_bar_row = (row - detail_y).saturating_sub(4);
+            let action_bar_row = (row - detail_y).checked_sub(4);
             self.commit_detail_state.hovered_action =
                 if self.ctx.detail_panel() == DetailPanel::Actions {
-                    self.action_index_at_row(action_bar_row)
+                    action_bar_row.and_then(|r| self.action_index_at_row(r))
                 } else {
                     None
                 };

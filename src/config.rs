@@ -472,6 +472,16 @@ pub enum DiffMode {
 }
 
 impl DiffMode {
+    /// How the config file spells it.
+    pub fn as_config_str(self) -> &'static str {
+        match self {
+            DiffMode::Enhanced => "enhanced",
+            DiffMode::Raw => "raw",
+            DiffMode::SideBySide => "side-by-side",
+            DiffMode::SideBySideEnhanced => "side-by-side-enhanced",
+        }
+    }
+
     /// The same mode in the other layout: unified <-> side by side, keeping
     /// the Raw or Enhanced styling.
     pub fn toggled_layout(self) -> Self {
@@ -500,6 +510,14 @@ pub enum DetailPanel {
 }
 
 impl DetailPanel {
+    /// How the config file spells it.
+    pub fn as_config_str(self) -> &'static str {
+        match self {
+            DetailPanel::Diff => "diff",
+            DetailPanel::Actions => "actions",
+        }
+    }
+
     pub fn toggled(self) -> Self {
         match self {
             DetailPanel::Diff => DetailPanel::Actions,
@@ -657,6 +675,16 @@ pub struct UiDetailConfig {
     #[garde(skip)]
     #[default(DetailPanel::Diff)]
     pub panel: DetailPanel,
+    /// Share of the view's height, in thousandths, given to the panel under
+    /// the graph (commit detail, uncommitted changes) once it was resized.
+    /// Unset: the panel's height follows `height` and the terminal's.
+    #[garde(range(min = 1, max = 1000))]
+    pub height_permille: Option<u16>,
+    /// Share of that panel's width, in thousandths, given to its left
+    /// column once the border between its two columns was moved. Unset:
+    /// the left column takes the width its contents need (at most 60 %).
+    #[garde(range(min = 1, max = 1000))]
+    pub left_width_permille: Option<u16>,
 }
 
 #[optional(derives = [Deserialize])]
@@ -939,21 +967,24 @@ fn save_to(path: &Path, core: &CoreConfig, ui: &UiConfig) -> std::result::Result
     set_nested_string(
         &mut doc,
         &["ui", "common", "diff_mode"],
-        match ui.common.diff_mode {
-            DiffMode::Enhanced => "enhanced",
-            DiffMode::Raw => "raw",
-            DiffMode::SideBySide => "side-by-side",
-            DiffMode::SideBySideEnhanced => "side-by-side-enhanced",
-        },
+        ui.common.diff_mode.as_config_str(),
     );
 
     set_nested_string(
         &mut doc,
         &["ui", "detail", "panel"],
-        match ui.detail.panel {
-            DetailPanel::Diff => "diff",
-            DetailPanel::Actions => "actions",
-        },
+        ui.detail.panel.as_config_str(),
+    );
+
+    set_nested_option_integer(
+        &mut doc,
+        &["ui", "detail", "height_permille"],
+        ui.detail.height_permille,
+    );
+    set_nested_option_integer(
+        &mut doc,
+        &["ui", "detail", "left_width_permille"],
+        ui.detail.left_width_permille,
     );
 
     set_nested_string(
@@ -1058,6 +1089,60 @@ fn save_to(path: &Path, core: &CoreConfig, ui: &UiConfig) -> std::result::Result
     Ok(())
 }
 
+/// Writes only `values` into the config file (a key with `None` is taken
+/// out), and leaves everything else in it as it is. For what the app switches
+/// while it runs (the diff layout, the panel and its size): writing the whole
+/// config instead would also write values that do not come from the file,
+/// such as a renderer given on the command line, and undo edits made to the
+/// file meanwhile.
+pub fn save_values(values: &[(&[&str], Option<toml::Value>)]) -> std::result::Result<(), String> {
+    let path = resolve_config_file_path().ok_or("Could not determine config path")?;
+    save_values_to(&path, values)
+}
+
+fn save_values_to(
+    path: &Path,
+    values: &[(&[&str], Option<toml::Value>)],
+) -> std::result::Result<(), String> {
+    let mut doc = if path.exists() {
+        std::fs::read_to_string(path)
+            .map_err(|e| format!("Failed to read config: {}", e))?
+            .parse::<toml::Table>()
+            .map_err(|e| format!("Failed to parse config: {}", e))?
+    } else {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create config directory: {}", e))?;
+        }
+        toml::Table::new()
+    };
+    for (keys, value) in values {
+        let Some((last, tables)) = keys.split_last() else {
+            continue;
+        };
+        let mut table = &mut doc;
+        for key in tables {
+            let entry = table
+                .entry(key.to_string())
+                .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+            table = entry
+                .as_table_mut()
+                .ok_or_else(|| format!("`{key}` is not a table in the config file"))?;
+        }
+        match value {
+            Some(value) => {
+                table.insert(last.to_string(), value.clone());
+            }
+            None => {
+                table.remove(*last);
+            }
+        }
+    }
+    let text =
+        toml::to_string_pretty(&doc).map_err(|e| format!("Failed to serialize config: {}", e))?;
+    std::fs::write(path, text).map_err(|e| format!("Failed to write config: {}", e))
+}
+
 fn set_nested_string(doc: &mut toml::Table, keys: &[&str], value: &str) {
     let mut table = doc;
     for key in &keys[..keys.len() - 1] {
@@ -1101,6 +1186,27 @@ fn set_nested_option_string(doc: &mut toml::Table, keys: &[&str], value: &Option
     match value {
         Some(v) => {
             table.insert(last_key, toml::Value::String(v.clone()));
+        }
+        None => {
+            table.remove(&last_key);
+        }
+    }
+}
+
+/// Writes `value` at `keys`, or removes the key when it is `None`.
+fn set_nested_option_integer(doc: &mut toml::Table, keys: &[&str], value: Option<u16>) {
+    let mut table = doc;
+    for key in &keys[..keys.len() - 1] {
+        table = table
+            .entry(key.to_string())
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+            .as_table_mut()
+            .unwrap();
+    }
+    let last_key = keys.last().unwrap().to_string();
+    match value {
+        Some(v) => {
+            table.insert(last_key, toml::Value::Integer(v.into()));
         }
         None => {
             table.remove(&last_key);
@@ -1466,6 +1572,70 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("selection_mode = \"smart\""), "{text}");
         assert!(text.contains("quit = [\"x\"]"), "{text}");
+    }
+
+    #[test]
+    fn save_values_writes_those_keys_only() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("nested").join("config.toml");
+        // No file yet: it is made, with its folder.
+        save_values_to(
+            &path,
+            &[
+                (
+                    &["ui", "detail", "height_permille"],
+                    Some(toml::Value::Integer(600)),
+                ),
+                (&["ui", "detail", "left_width_permille"], None),
+            ],
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text.trim(), "[ui.detail]\nheight_permille = 600", "{text}");
+        // What is already there stays; a `None` takes its key out.
+        std::fs::write(
+            &path,
+            "[core.option]\ngraph_renderer = \"kitty\"\n[ui.detail]\nheight_permille = 600\npanel = \"actions\"\n",
+        )
+        .unwrap();
+        save_values_to(
+            &path,
+            &[
+                (&["ui", "detail", "height_permille"], None),
+                (
+                    &["ui", "detail", "left_width_permille"],
+                    Some(toml::Value::Integer(450)),
+                ),
+            ],
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("graph_renderer = \"kitty\""), "{text}");
+        assert!(text.contains("panel = \"actions\""), "{text}");
+        assert!(text.contains("left_width_permille = 450"), "{text}");
+        assert!(!text.contains("height_permille"), "{text}");
+        // The file read back is a valid config with those values.
+        let cfg = read_config_from_path(&path).unwrap();
+        assert_eq!(cfg.ui.detail.left_width_permille, Some(450));
+        assert_eq!(cfg.ui.detail.height_permille, None);
+        // A key where a table should be is an error, not a panic.
+        std::fs::write(&path, "ui = 3\n").unwrap();
+        assert!(save_values_to(&path, &[(&["ui", "detail", "panel"], None)]).is_err());
+    }
+
+    #[test]
+    fn a_panel_size_out_of_range_is_refused() {
+        let cfg: OptionalConfig = toml::from_str("[ui.detail]\nheight_permille = 1001\n").unwrap();
+        let cfg: Config = cfg.into();
+        assert!(cfg.validate().is_err());
+        let cfg: OptionalConfig = toml::from_str("[ui.detail]\nleft_width_permille = 0\n").unwrap();
+        let cfg: Config = cfg.into();
+        assert!(cfg.validate().is_err());
+        let cfg: OptionalConfig =
+            toml::from_str("[ui.detail]\nheight_permille = 1000\nleft_width_permille = 1\n")
+                .unwrap();
+        let cfg: Config = cfg.into();
+        assert!(cfg.validate().is_ok());
     }
 
     #[test]

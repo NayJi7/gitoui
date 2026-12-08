@@ -1294,6 +1294,14 @@ pub enum UserEvent {
     // 2-commit comparison: Space / Ctrl+click toggles a "marked" commit
     // and, on a second commit, opens the cumulative diff between them.
     MarkCompare,
+    // Move a border of the panel under the graph (commit detail,
+    // uncommitted changes) one cell that way, or give the panel back its
+    // automatic size.
+    ResizeUp,
+    ResizeDown,
+    ResizeLeft,
+    ResizeRight,
+    ResizeReset,
 }
 
 impl<'de> Deserialize<'de> for UserEvent {
@@ -1405,6 +1413,11 @@ impl<'de> Deserialize<'de> for UserEvent {
                         "file_history" => Ok(UserEvent::FileHistory),
                         "blame" => Ok(UserEvent::Blame),
                         "change_dir" => Ok(UserEvent::ChangeDir),
+                        "resize_up" => Ok(UserEvent::ResizeUp),
+                        "resize_down" => Ok(UserEvent::ResizeDown),
+                        "resize_left" => Ok(UserEvent::ResizeLeft),
+                        "resize_right" => Ok(UserEvent::ResizeRight),
+                        "resize_reset" => Ok(UserEvent::ResizeReset),
                         _ => {
                             let msg = format!("Unknown user event: {value}");
                             Err(de::Error::custom(msg))
@@ -1445,6 +1458,10 @@ impl UserEvent {
                 | UserEvent::PageDown
                 | UserEvent::HalfPageUp
                 | UserEvent::HalfPageDown
+                | UserEvent::ResizeUp
+                | UserEvent::ResizeDown
+                | UserEvent::ResizeLeft
+                | UserEvent::ResizeRight
         )
     }
 }

@@ -227,17 +227,41 @@ impl<'a> UncommittedView<'a> {
         }
     }
 
-    pub fn render(&mut self, f: &mut Frame, area: Rect) {
-        let detail_height = if self.commit_list_state.is_some() {
-            crate::view::adaptive_detail_height(area.height, self.ctx.ui_config.detail.height, 5)
+    /// The graph above (none without a commit list) and the panel below.
+    fn split_areas(&self, area: Rect) -> [Rect; 2] {
+        if self.commit_list_state.is_some() {
+            self.ctx.split_panel_view(area)
         } else {
-            area.height
-        };
-        let [list_area, detail_area] = ratatui::layout::Layout::vertical([
-            ratatui::layout::Constraint::Min(0),
-            ratatui::layout::Constraint::Length(detail_height),
-        ])
-        .areas(area);
+            [Rect::new(area.x, area.y, area.width, 0), area]
+        }
+    }
+
+    /// The file list and the git actions, as last drawn.
+    fn panel_columns(&self) -> Option<[Rect; 2]> {
+        Some(crate::widget::uncommitted::columns(
+            self.detail_area?,
+            &self.ctx,
+        ))
+    }
+
+    /// Where the borders of the panel are with the sizes in use now, in the
+    /// view as last drawn: keys read in one go each move them from where the
+    /// one before left them.
+    pub fn panel_geometry(&self) -> Option<crate::view::panel_layout::PanelGeometry> {
+        let drawn = self.detail_area?;
+        let view = self.list_area.map_or(drawn, |list| list.union(drawn));
+        let [_, panel] = self.split_areas(view);
+        let [files, _] = crate::widget::uncommitted::columns(panel, &self.ctx);
+        Some(crate::view::panel_layout::PanelGeometry {
+            view,
+            panel,
+            left_width: files.width,
+            has_graph: self.list_area.is_some(),
+        })
+    }
+
+    pub fn render(&mut self, f: &mut Frame, area: Rect) {
+        let [list_area, detail_area] = self.split_areas(area);
 
         if let Some(ref mut list_state) = self.commit_list_state {
             let commit_list = CommitList::new(self.ctx.clone());
@@ -258,17 +282,8 @@ impl<'a> UncommittedView<'a> {
     }
 
     pub fn update_layout(&mut self, area: Rect) {
+        let [list_area, _] = self.split_areas(area);
         if let Some(ref mut list_state) = self.commit_list_state {
-            let detail_height = crate::view::adaptive_detail_height(
-                area.height,
-                self.ctx.ui_config.detail.height,
-                5,
-            );
-            let [list_area, _] = ratatui::layout::Layout::vertical([
-                ratatui::layout::Constraint::Min(0),
-                ratatui::layout::Constraint::Length(detail_height),
-            ])
-            .areas(area);
             // The rows under the column headers, as the list widget counts them.
             let rows = crate::widget::commit_list::commit_rows_area(list_area).height;
             list_state.update_height(rows as usize);
@@ -280,11 +295,14 @@ impl<'a> UncommittedView<'a> {
             self.handle_list_click(col, row);
             return;
         }
-        if let Some(detail_area) = self.detail_area {
-            if col >= detail_area.x + (detail_area.width as f32 * 0.6) as u16
-                && row >= detail_area.y
-            {
-                let action_bar_row = (row - detail_area.y).saturating_sub(4) as usize;
+        if let (Some(detail_area), Some([files_area, actions_area])) =
+            (self.detail_area, self.panel_columns())
+        {
+            if col >= actions_area.x && row >= detail_area.y {
+                // The border, the title and its underline are not actions.
+                let action_bar_row = (row - detail_area.y)
+                    .checked_sub(4)
+                    .map_or(usize::MAX, usize::from);
                 if action_bar_row == 0 {
                     self.tx
                         .send(AppEvent::OpenDialog(DialogKind::StashWithMessage));
@@ -310,15 +328,17 @@ impl<'a> UncommittedView<'a> {
                 return;
             }
 
-            let files_area_x_end = detail_area.x + (detail_area.width as f32 * 0.6) as u16;
             let mut clicked_on_file = false;
-            if col >= detail_area.x && col < files_area_x_end && row >= detail_area.y {
+            if col >= detail_area.x && col < files_area.right() && row >= detail_area.y {
                 // Widget layout: separator(0) + title(1) + underline(2) + spacer(3) + [banner?] + content
                 let banner_offset = crate::widget::uncommitted::banner_rows(
-                    detail_area.width,
+                    files_area.width,
                     self.conflict_count(),
                 ) as u16;
-                let visible_row = row.saturating_sub(detail_area.y + 4 + banner_offset) as usize;
+                // Above the files (title, banner) is not a file.
+                let visible_row = row
+                    .checked_sub(detail_area.y + 4 + banner_offset)
+                    .map_or(usize::MAX, usize::from);
 
                 // Content layout: each section takes N lines (N=1 if empty, N=len if files)
                 // Separators between sections add 1 line each
@@ -411,13 +431,16 @@ impl<'a> UncommittedView<'a> {
             return;
         }
 
-        if let Some(detail_area) = self.detail_area {
+        if let (Some(detail_area), Some([files_area, actions_area])) =
+            (self.detail_area, self.panel_columns())
+        {
             // Action bar hover (right side)
-            if col >= detail_area.x + (detail_area.width as f32 * 0.6) as u16
-                && row >= detail_area.y
-            {
-                let action_bar_row = (row - detail_area.y).saturating_sub(4) as usize;
-                self.state.hovered_action = if action_bar_row < 3 {
+            if col >= actions_area.x && row >= detail_area.y {
+                // The border, the title and its underline are not actions.
+                let action_bar_row = (row - detail_area.y)
+                    .checked_sub(4)
+                    .map_or(usize::MAX, usize::from);
+                self.state.hovered_action = if action_bar_row < 4 {
                     Some(action_bar_row)
                 } else {
                     None
@@ -426,15 +449,16 @@ impl<'a> UncommittedView<'a> {
             }
 
             // Files area hover (left side)
-            let files_area_x_end = detail_area.x + (detail_area.width as f32 * 0.6) as u16;
-            if col >= detail_area.x && col < files_area_x_end && row >= detail_area.y {
+            if col >= detail_area.x && col < files_area.right() && row >= detail_area.y {
                 // Widget layout: separator(0) + title(1) + underline(2) + spacer(3) + [banner?] + content
                 let banner_offset = crate::widget::uncommitted::banner_rows(
-                    detail_area.width,
+                    files_area.width,
                     self.conflict_count(),
                 ) as u16;
                 let scroll_start = detail_area.y + 4 + banner_offset;
-                let visible_row = row.saturating_sub(scroll_start) as usize;
+                let visible_row = row
+                    .checked_sub(scroll_start)
+                    .map_or(usize::MAX, usize::from);
 
                 // Content layout: each section takes N lines (N=1 if empty, N=len if files)
                 // Separators between sections add 1 line each
@@ -681,6 +705,9 @@ impl<'a> UncommittedView<'a> {
             parts.push(global(crate::event::UserEvent::FileHistory, "history"));
         }
         parts.push(global(crate::event::UserEvent::Refresh, "fetch"));
+        if let Some(hint) = crate::view::panel_layout::resize_hint(kb) {
+            parts.push(hint.to_string());
+        }
         format!("⌘ {}", parts.join("▕▏"))
     }
 }

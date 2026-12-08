@@ -635,6 +635,16 @@ impl<'a> View<'a> {
         }
     }
 
+    /// Where the borders of the panel under the graph are, in the views
+    /// that have one the user can resize.
+    pub fn panel_geometry(&self) -> Option<crate::view::panel_layout::PanelGeometry> {
+        match self {
+            View::Detail(view) => view.panel_geometry(),
+            View::Uncommitted(view) => view.panel_geometry(),
+            _ => None,
+        }
+    }
+
     pub fn refresh(&mut self) {
         match self {
             View::Default => {}

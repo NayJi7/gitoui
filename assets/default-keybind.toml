@@ -120,6 +120,16 @@ amend_commit = ["ctrl-m"]
 # Show file history (git log --follow) from diff view
 file_history = ["shift-h"]
 
+# Move a border of the panel under the graph (commit detail, uncommitted
+# changes) one cell that way: up makes the panel taller, right makes its left
+# column wider. `=` gives the panel back its automatic size. The size is kept
+# in the config file. The mouse drags the same borders.
+resize_up = ["shift-up", "ctrl-k"]
+resize_down = ["shift-down", "ctrl-j"]
+resize_left = ["shift-left", "ctrl-h"]
+resize_right = ["shift-right", "ctrl-l"]
+resize_reset = ["="]
+
 # ─────────────────────────────────────────────────────────────────────
 # View-scoped bindings.
 #

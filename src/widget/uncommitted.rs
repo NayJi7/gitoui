@@ -305,25 +305,28 @@ fn banner_text(conflict_count: usize) -> String {
     format!(" ⚠  {} {}, press to resolve", conflict_count, noun)
 }
 
-/// Rows the conflict banner takes in a panel `detail_width` wide (0 when
-/// there is no conflict). The mouse maths of the view uses it to find the
-/// file rows under the banner.
-pub fn banner_rows(detail_width: u16, conflict_count: usize) -> usize {
+/// Rows the conflict banner takes over a file list `files_width` wide (0
+/// when there is no conflict). The mouse maths of the view uses it to find
+/// the file rows under the banner.
+pub fn banner_rows(files_width: u16, conflict_count: usize) -> usize {
     if conflict_count == 0 {
         return 0;
     }
-    let [files, _] = Layout::horizontal([Constraint::Percentage(60), Constraint::Percentage(40)])
-        .areas(Rect::new(0, 0, detail_width, 1));
-    crate::text_fit::wrap_plain(&banner_text(conflict_count), files.width as usize).len()
+    crate::text_fit::wrap_plain(&banner_text(conflict_count), files_width as usize).len()
+}
+
+/// The file list and the git actions of the panel drawn in `area`: 60/40,
+/// or where the user moved the border between them.
+pub fn columns(area: Rect, ctx: &AppContext) -> [Rect; 2] {
+    let auto = crate::view::panel_layout::sixty_percent(area.width);
+    crate::view::panel_layout::columns(area, ctx.panel_left_width(area.width, auto))
 }
 
 impl<'a> StatefulWidget for UncommittedWidget<'a> {
     type State = UncommittedState;
 
     fn render(self, area: Rect, buf: &mut Buffer, state: &mut Self::State) {
-        let [files_area, action_bar_area] =
-            Layout::horizontal([Constraint::Percentage(60), Constraint::Percentage(40)])
-                .areas(area);
+        let [files_area, action_bar_area] = columns(area, &self.ctx);
 
         self.render_files(files_area, buf, state);
         self.render_action_bar(action_bar_area, buf, state);
@@ -682,18 +685,15 @@ mod banner_tests {
     #[test]
     fn the_banner_takes_as_many_rows_as_the_panel_asks_for() {
         // No conflict, no banner.
-        assert_eq!(banner_rows(100, 0), 0);
+        assert_eq!(banner_rows(60, 0), 0);
         // Wide: one row. Narrow: it wraps, and it never takes a row for nothing.
-        assert_eq!(banner_rows(120, 2), 1);
-        let narrow = banner_rows(40, 12);
+        assert_eq!(banner_rows(72, 2), 1);
+        let narrow = banner_rows(24, 12);
         assert!(narrow >= 2, "{narrow}");
-        // The count follows the text that is drawn: 60 % of the width, wrapped.
-        let files = Layout::horizontal([Constraint::Percentage(60), Constraint::Percentage(40)])
-            .areas::<2>(Rect::new(0, 0, 40, 1))[0]
-            .width as usize;
+        // The count follows the text that is drawn, wrapped to the file list.
         assert_eq!(
             narrow,
-            crate::text_fit::wrap_plain(&banner_text(12), files).len()
+            crate::text_fit::wrap_plain(&banner_text(12), 24).len()
         );
     }
 }

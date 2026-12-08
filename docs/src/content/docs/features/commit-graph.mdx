@@ -45,6 +45,33 @@ above them and the mouse keeps working on it:
   **Uncommitted Changes** row opens them, and a click on a branch or tag
   label opens its page, as on the home screen.
 
+## Resizing the panel
+
+The panel under the graph (a commit's details, the uncommitted changes) can be
+resized, from the keyboard or with the mouse:
+
+| Key | Effect |
+|-----|--------|
+| `Shift`+`↑` / `Ctrl`+`k` | The panel grows by one row. |
+| `Shift`+`↓` / `Ctrl`+`j` | The panel shrinks by one row. |
+| `Shift`+`←` / `Ctrl`+`h` | The border between its two columns moves left: more room for the diff or the Git Actions. |
+| `Shift`+`→` / `Ctrl`+`l` | That border moves right. |
+| `=` | Back to the automatic size. |
+
+A count in front repeats the move: `5` `Shift`+`↑` grows the panel by 5 rows.
+With the mouse, **drag** the line between the graph and the panel, or the line
+between the panel's two columns.
+
+The size is the same for the commit detail and the uncommitted changes, and it
+is saved in the config file (`[ui.detail]`, see the
+[config file format](/configurations/config-file-format/#uidetail)): you find
+it again at the next launch. It is kept as a share of the terminal, so it
+follows when the terminal changes size.
+
+The graph always keeps 3 commits on screen and the panel 7 rows; the left
+column keeps 35 columns and the right one 25. In a terminal too small for
+that, the panel takes its automatic size and the keys say so.
+
 ## Search
 
 `f` opens the search input. By default search is incremental, fuzzy off,

@@ -254,6 +254,20 @@ list of keys.
 | `cycle_file_next` | `+`     | Jump to the next file in the current diff.         |
 | `cycle_file_prev` | `-`     | Jump to the previous file.                         |
 
+### Panel size
+
+Under the graph, in the commit detail and the uncommitted changes. A count in
+front repeats the move (`5` then `shift-up`). The size is saved in the config
+file.
+
+| Action         | Default                  | What it does                                          |
+|----------------|--------------------------|-------------------------------------------------------|
+| `resize_up`    | `shift-up`, `ctrl-k`     | Make the panel one row taller.                         |
+| `resize_down`  | `shift-down`, `ctrl-j`   | Make the panel one row shorter.                        |
+| `resize_left`  | `shift-left`, `ctrl-h`   | Move the border between its columns one column left.   |
+| `resize_right` | `shift-right`, `ctrl-l`  | Move that border one column right.                     |
+| `resize_reset` | `=`                      | Give the panel back its automatic size.                |
+
 ### User commands
 
 User-defined shell commands (configured under `[core.user_command]`)
