@@ -663,6 +663,8 @@ pub fn run() -> Result<()> {
             .unwrap_or_else(|| git_default_branch.clone());
         let diff_mode = ui_config.common.diff_mode;
         let detail_panel = ui_config.detail.panel;
+        let panel_height = ui_config.detail.height_permille;
+        let panel_left_width = ui_config.detail.left_width_permille;
         let mut ctx = Rc::new(app::AppContext {
             keybind,
             core_config,
@@ -693,6 +695,8 @@ pub fn run() -> Result<()> {
             ),
             live_diff_mode: Rc::new(std::cell::Cell::new(diff_mode)),
             live_detail_panel: Rc::new(std::cell::Cell::new(detail_panel)),
+            live_panel_height: Rc::new(std::cell::Cell::new(panel_height)),
+            live_panel_left_width: Rc::new(std::cell::Cell::new(panel_left_width)),
         });
 
         // If we were launched from a sub-directory of a repo, jump up to

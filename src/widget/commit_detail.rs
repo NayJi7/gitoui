@@ -21,6 +21,9 @@ pub struct CommitDetailState {
     pub hovered_action: Option<usize>,
     pub hover_file: Option<usize>,
     last_selected_file: usize,
+    /// The height of the panel's content and the row its list of files
+    /// started on, at the last render: a resize moves both.
+    last_layout: Option<(usize, usize)>,
     avatar_row: Option<u16>,
     pending_avatar_delete_row: Option<u16>,
     /// First visible row of the diff preview, and its bounds from the last
@@ -108,13 +111,22 @@ impl CommitDetailState {
     }
 
     fn ensure_selected_visible(&mut self, changes_start: usize) {
-        if self.selected_file != self.last_selected_file {
+        let layout = (self.height, changes_start);
+        let previous = self.last_layout.replace(layout);
+        // The selected file was on screen before the panel was resized (or
+        // its values wrapped anew): it stays on screen. One the wheel
+        // scrolled away is left where it is.
+        let resized_away = previous.is_some_and(|(height, start)| {
+            let line = start + self.selected_file;
+            previous != Some(layout) && line >= self.offset && line < self.offset + height
+        });
+        if self.selected_file != self.last_selected_file || resized_away {
             self.last_selected_file = self.selected_file;
             let selected_line = changes_start + self.selected_file;
             if selected_line < self.offset {
                 self.offset = selected_line;
             } else if selected_line >= self.offset + self.height {
-                self.offset = selected_line.saturating_sub(self.height - 1);
+                self.offset = selected_line.saturating_sub(self.height.saturating_sub(1));
             }
         }
     }
@@ -375,20 +387,31 @@ const MIN_LEFT_WIDTH_BESIDE_DIFF: u16 = 50;
 
 impl CommitDetail<'_> {
     /// The left half (commit details) and the right half (diff or git
-    /// actions) of the panel drawn in `area`. Beside the git actions the
-    /// split stays 60/40. Beside a diff the left half takes the width its
-    /// contents need, at most those 60%, and the diff gets the rest.
+    /// actions) of the panel drawn in `area`. Once the user moved the border
+    /// between them it stays where they put it. Otherwise, beside the git
+    /// actions the split is 60/40, and beside a diff the left half takes the
+    /// width its contents need, at most those 60%, and the diff gets the rest.
     pub fn columns(&self, area: Rect) -> [Rect; 2] {
-        let sixty = (area.width as u32 * 60 / 100) as u16;
-        if !self.diff_layout {
-            return Layout::horizontal([Constraint::Percentage(60), Constraint::Percentage(40)])
-                .areas(area);
-        }
-        let needed = LABEL_WIDTH as usize + self.natural_value_width() + 1;
-        let left = (needed.min(u16::MAX as usize) as u16)
-            .max(MIN_LEFT_WIDTH_BESIDE_DIFF)
-            .min(sixty);
-        Layout::horizontal([Constraint::Length(left), Constraint::Min(0)]).areas(area)
+        use crate::view::panel_layout;
+        let sixty = panel_layout::sixty_percent(area.width);
+        let auto = || {
+            if !self.diff_layout {
+                return sixty;
+            }
+            let needed = LABEL_WIDTH as usize + self.natural_value_width() + 1;
+            (needed.min(u16::MAX as usize) as u16)
+                .max(MIN_LEFT_WIDTH_BESIDE_DIFF)
+                .min((area.width as u32 * 60 / 100) as u16)
+        };
+        // The contents are only measured when they decide.
+        let resized = self.ctx.panel_left_width_permille().is_some()
+            && panel_layout::left_width_bounds(area.width).is_some();
+        let left = if resized {
+            self.ctx.panel_left_width(area.width, sixty)
+        } else {
+            auto()
+        };
+        panel_layout::columns(area, left)
     }
 
     /// Width the value column needs to show every value on one row (the
@@ -1034,6 +1057,45 @@ fn has_refs(refs: &[Ref]) -> bool {
 mod tests {
     use super::*;
     use chrono::{FixedOffset, TimeZone};
+
+    #[test]
+    fn the_selected_file_stays_on_screen_when_the_panel_shrinks() {
+        // 20 rows of content, the files from row 10, the 15th file selected
+        // and on screen (row 24, offset 10).
+        let mut state = CommitDetailState {
+            height: 20,
+            offset: 10,
+            selected_file: 14,
+            last_selected_file: 14,
+            ..Default::default()
+        };
+        state.ensure_selected_visible(10);
+        assert_eq!(state.offset, 10);
+        // The panel loses 10 rows: the file would be under its bottom.
+        state.height = 10;
+        state.ensure_selected_visible(10);
+        assert_eq!(state.offset, 15);
+        // A narrower panel wraps the values onto 3 more rows.
+        state.ensure_selected_visible(13);
+        assert_eq!(state.offset, 18);
+        // Scrolled away with the wheel, it is left there on a resize.
+        state.offset = 0;
+        state.ensure_selected_visible(13);
+        state.height = 8;
+        state.ensure_selected_visible(13);
+        assert_eq!(state.offset, 0);
+    }
+
+    #[test]
+    fn opening_a_commit_on_a_small_panel_shows_its_top() {
+        let mut state = CommitDetailState {
+            height: 5,
+            ..Default::default()
+        };
+        // The first file is under the bottom, but nobody chose it.
+        state.ensure_selected_visible(12);
+        assert_eq!(state.offset, 0);
+    }
 
     fn test_commit() -> Commit {
         let date = FixedOffset::east_opt(0)

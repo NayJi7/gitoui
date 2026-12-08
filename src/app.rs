@@ -101,6 +101,8 @@ impl Clone for AppContext {
             ),
             live_diff_mode: self.live_diff_mode.clone(),
             live_detail_panel: self.live_detail_panel.clone(),
+            live_panel_height: self.live_panel_height.clone(),
+            live_panel_left_width: self.live_panel_left_width.clone(),
         }
     }
 }
@@ -176,6 +178,13 @@ pub struct AppContext {
     /// What the right half of the commit detail panel shows, shared and
     /// saved the same way as `live_diff_mode`.
     pub live_detail_panel: Rc<std::cell::Cell<crate::config::DetailPanel>>,
+    /// The share of the view (thousandths) the panel under the graph takes
+    /// once resized, `None` for the automatic height. Shared and saved the
+    /// same way as `live_diff_mode`.
+    pub live_panel_height: Rc<std::cell::Cell<Option<u16>>>,
+    /// The share of that panel (thousandths) its left column takes once
+    /// resized, `None` for the automatic width.
+    pub live_panel_left_width: Rc<std::cell::Cell<Option<u16>>>,
 }
 
 impl AppContext {
@@ -188,13 +197,14 @@ impl AppContext {
     /// not be saved; the switch itself says nothing.
     pub fn toggle_diff_layout(&self) -> Option<crate::event::AppEvent> {
         self.live_diff_mode.set(self.diff_mode().toggled_layout());
-        crate::config::save(&self.core_config, &self.ui_config_to_save())
-            .err()
-            .map(|e| {
-                crate::event::AppEvent::NotifyWarn(format!(
-                    "Diff layout not saved to the config: {e}"
-                ))
-            })
+        crate::config::save_values(&[(
+            &["ui", "common", "diff_mode"],
+            Some(self.diff_mode().as_config_str().into()),
+        )])
+        .err()
+        .map(|e| {
+            crate::event::AppEvent::NotifyWarn(format!("Diff layout not saved to the config: {e}"))
+        })
     }
 
     pub fn detail_panel(&self) -> crate::config::DetailPanel {
@@ -206,19 +216,72 @@ impl AppContext {
     /// config file. Returns a warning when it could not be saved.
     pub fn toggle_detail_panel(&self) -> Option<crate::event::AppEvent> {
         self.live_detail_panel.set(self.detail_panel().toggled());
-        crate::config::save(&self.core_config, &self.ui_config_to_save())
-            .err()
-            .map(|e| {
-                crate::event::AppEvent::NotifyWarn(format!("Panel not saved to the config: {e}"))
-            })
+        crate::config::save_values(&[(
+            &["ui", "detail", "panel"],
+            Some(self.detail_panel().as_config_str().into()),
+        )])
+        .err()
+        .map(|e| crate::event::AppEvent::NotifyWarn(format!("Panel not saved to the config: {e}")))
+    }
+
+    pub fn panel_height_permille(&self) -> Option<u16> {
+        self.live_panel_height.get()
+    }
+
+    pub fn panel_left_width_permille(&self) -> Option<u16> {
+        self.live_panel_left_width.get()
+    }
+
+    /// The panel under the graph and the graph above it, in `area`.
+    pub fn split_panel_view(&self, area: ratatui::layout::Rect) -> [ratatui::layout::Rect; 2] {
+        crate::view::panel_layout::split_view(
+            area,
+            self.ui_config.detail.height,
+            self.panel_height_permille(),
+        )
+    }
+
+    /// The width of the left column of a panel `width` wide, `auto` when it
+    /// was not resized.
+    pub fn panel_left_width(&self, width: u16, auto: u16) -> u16 {
+        crate::view::panel_layout::left_width(width, self.panel_left_width_permille(), auto)
+    }
+
+    /// Sets the sizes of the panel under the graph, for every view, without
+    /// saving them: a drag saves once, when the button comes up.
+    pub fn set_panel_sizes(&self, height: Option<u16>, left_width: Option<u16>) {
+        self.live_panel_height.set(height);
+        self.live_panel_left_width.set(left_width);
+    }
+
+    /// Keeps the sizes of the panel in the config file. Returns a warning
+    /// when they could not be saved.
+    pub fn save_panel_sizes(&self) -> Option<crate::event::AppEvent> {
+        let value = |share: Option<u16>| share.map(|s| toml::Value::Integer(s.into()));
+        crate::config::save_values(&[
+            (
+                &["ui", "detail", "height_permille"],
+                value(self.panel_height_permille()),
+            ),
+            (
+                &["ui", "detail", "left_width_permille"],
+                value(self.panel_left_width_permille()),
+            ),
+        ])
+        .err()
+        .map(|e| {
+            crate::event::AppEvent::NotifyWarn(format!("Panel size not saved to the config: {e}"))
+        })
     }
 
     /// `ui_config` with the values switched at runtime (diff mode, detail
-    /// panel), for `config::save`.
+    /// panel and its sizes), for `config::save`.
     pub fn ui_config_to_save(&self) -> UiConfig {
         let mut ui = self.ui_config.clone();
         ui.common.diff_mode = self.diff_mode();
         ui.detail.panel = self.detail_panel();
+        ui.detail.height_permille = self.panel_height_permille();
+        ui.detail.left_width_permille = self.panel_left_width_permille();
         ui
     }
 }
@@ -250,6 +313,8 @@ impl Default for AppContext {
             bg_full_load_in_progress: std::sync::atomic::AtomicBool::new(false),
             live_diff_mode: Rc::new(std::cell::Cell::new(crate::config::DiffMode::default())),
             live_detail_panel: Rc::new(std::cell::Cell::new(crate::config::DetailPanel::default())),
+            live_panel_height: Rc::new(std::cell::Cell::new(None)),
+            live_panel_left_width: Rc::new(std::cell::Cell::new(None)),
         }
     }
 }
@@ -395,6 +460,9 @@ pub struct App<'a> {
     /// The `Ctrl` + left-button press being held back until the button comes
     /// up (a click or the start of a selection).
     mouse_press: Option<ratatui::crossterm::event::MouseEvent>,
+    /// The border of the panel under the graph the left button is dragging,
+    /// and whether it moved (then the size is saved when the button comes up).
+    panel_drag: Option<(crate::view::panel_layout::PanelBorder, bool)>,
     /// The panel a smart selection is kept to, found when the button went down.
     selection_bounds: Option<crate::selection::Bounds>,
     /// The last frame drawn: the selected text is read from it.
@@ -721,6 +789,7 @@ impl<'a> App<'a> {
             dir_error_message: None,
             text_selection: None,
             mouse_press: None,
+            panel_drag: None,
             selection_bounds: None,
             last_frame: None,
             shell,
@@ -1284,6 +1353,22 @@ impl App<'_> {
                                     std::io::stdout(),
                                     ratatui::crossterm::cursor::Hide
                                 );
+                            }
+                            Some(
+                                ue @ (UserEvent::ResizeUp
+                                | UserEvent::ResizeDown
+                                | UserEvent::ResizeLeft
+                                | UserEvent::ResizeRight
+                                | UserEvent::ResizeReset),
+                            ) if !text_input_active && self.view.panel_geometry().is_some() => {
+                                let count = process_numeric_prefix(
+                                    &self.app_status.numeric_prefix,
+                                    *ue,
+                                    key,
+                                )
+                                .count;
+                                self.app_status.numeric_prefix.clear();
+                                self.resize_panel_by_key(*ue, count, terminal)?;
                             }
                             Some(ue) => {
                                 // When a text field is capturing input, only pass
@@ -3873,7 +3958,7 @@ impl App<'_> {
                         .diff_footer_hint()
                         .unwrap_or_else(|| format!("⌘ {}", g(UserEvent::FullCopy, "copy-path"))),
                     View::Detail(_) => format!(
-                        "⌘ ⇆:prev/next▕▏{}{}▕▏{}▕▏{}▕▏{}",
+                        "⌘ ⇆:prev/next▕▏{}{}▕▏{}▕▏{}▕▏{}{}",
                         {
                             let key = kb.primary_scoped_key(&["detail"], "toggle_panel");
                             match (key.is_empty(), self.ctx.detail_panel()) {
@@ -3890,6 +3975,9 @@ impl App<'_> {
                         g(UserEvent::FullCopy, "msg"),
                         g(UserEvent::ShortCopy, "hash"),
                         g(UserEvent::Refresh, "fetch"),
+                        crate::view::panel_layout::resize_hint(kb)
+                            .map(|hint| format!("▕▏{hint}"))
+                            .unwrap_or_default(),
                     ),
                     View::Refs(_) => format!(
                         "⌘ {}▕▏{}▕▏{}▕▏{}",
@@ -6862,6 +6950,7 @@ impl<'a> App<'a> {
             ctx.ui_config = ui.clone();
             ctx.live_diff_mode.set(ui.common.diff_mode);
             ctx.live_detail_panel.set(ui.detail.panel);
+            ctx.set_panel_sizes(ui.detail.height_permille, ui.detail.left_width_permille);
             ctx.github_auth_state = github_auth_state.clone();
             if auth_changed || github_avatars_changed {
                 ctx.avatar_manager
@@ -7317,6 +7406,24 @@ impl<'a> App<'a> {
                     // nothing, explicitly NOT propagating to view.handle_click.
                     return Ok(true);
                 }
+                // A drag whose release never came (the button went up
+                // outside the window) ends here.
+                if let Some((_, true)) = self.panel_drag.take() {
+                    self.panel_resized(terminal, true)?;
+                }
+                // The left button down on a border of the panel under the
+                // graph grabs it: the drag that follows moves it. Ctrl + drag
+                // stays the text selection.
+                if !mouse.modifiers.contains(KeyModifiers::CONTROL) {
+                    if let Some(border) = self
+                        .view
+                        .panel_geometry()
+                        .and_then(|g| g.border_at(mouse.column, mouse.row))
+                    {
+                        self.panel_drag = Some((border, false));
+                        return Ok(false);
+                    }
+                }
                 if mouse.modifiers.contains(KeyModifiers::CONTROL) {
                     self.view.handle_shift_click(mouse.column, mouse.row);
                 } else {
@@ -7346,9 +7453,120 @@ impl<'a> App<'a> {
                 let view_changed = self.view.handle_mouse_move(mouse.column, mouse.row);
                 dot_changed || view_changed
             }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                use crate::view::panel_layout::PanelBorder;
+                let (Some((border, _)), Some(geometry)) =
+                    (self.panel_drag, self.view.panel_geometry())
+                else {
+                    return Ok(false);
+                };
+                let resize = match border {
+                    PanelBorder::Top => geometry.drag_top_to(mouse.row),
+                    PanelBorder::Middle => geometry.drag_middle_to(mouse.column),
+                };
+                if !self.apply_panel_resize(resize) {
+                    return Ok(false);
+                }
+                self.panel_drag = Some((border, true));
+                // Saved and cleaned up once, when the button comes up.
+                self.panel_resized(terminal, false)?;
+                true
+            }
+            MouseEventKind::Up(MouseButton::Left) => match self.panel_drag.take() {
+                Some((_, true)) => {
+                    self.panel_resized(terminal, true)?;
+                    true
+                }
+                _ => false,
+            },
             _ => false,
         };
         Ok(needs_draw)
+    }
+
+    /// Moves a border of the panel under the graph `count` cells, or gives
+    /// the panel back its automatic size, from a key.
+    fn resize_panel_by_key(
+        &mut self,
+        event: UserEvent,
+        count: usize,
+        terminal: &mut DefaultTerminal,
+    ) -> Result<(), std::io::Error> {
+        use crate::view::panel_layout::Resize;
+        let Some(geometry) = self.view.panel_geometry() else {
+            return Ok(());
+        };
+        let steps = count.clamp(1, u16::MAX as usize) as i32;
+        let resize = match event {
+            UserEvent::ResizeUp => geometry.move_top(-steps),
+            UserEvent::ResizeDown => geometry.move_top(steps),
+            UserEvent::ResizeLeft => geometry.move_middle(-steps),
+            UserEvent::ResizeRight => geometry.move_middle(steps),
+            UserEvent::ResizeReset => {
+                if self.ctx.panel_height_permille().is_none()
+                    && self.ctx.panel_left_width_permille().is_none()
+                {
+                    self.ec.send(AppEvent::NotifyInfo(
+                        "The panel already has its automatic size".into(),
+                    ));
+                    return Ok(());
+                }
+                self.ctx.set_panel_sizes(None, None);
+                self.panel_resized(terminal, true)?;
+                self.ec.send(AppEvent::NotifyInfo(
+                    "The panel is back to its automatic size".into(),
+                ));
+                return Ok(());
+            }
+            _ => return Ok(()),
+        };
+        if self.apply_panel_resize(resize) {
+            self.panel_resized(terminal, true)?;
+        } else if resize == Resize::TooSmall {
+            self.ec.send(AppEvent::NotifyWarn(
+                "The terminal is too small to resize this panel".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Sets the size `resize` asks for, for every view. True when it changed.
+    fn apply_panel_resize(&self, resize: crate::view::panel_layout::Resize) -> bool {
+        use crate::view::panel_layout::Resize;
+        let (height, left_width) = (
+            self.ctx.panel_height_permille(),
+            self.ctx.panel_left_width_permille(),
+        );
+        match resize {
+            Resize::Height(share) if height != Some(share) => {
+                self.ctx.set_panel_sizes(Some(share), left_width);
+                true
+            }
+            Resize::LeftWidth(share) if left_width != Some(share) => {
+                self.ctx.set_panel_sizes(height, Some(share));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// After a border of the panel moved: the images drawn where it was go
+    /// (the graph rows and the avatar are placed anew). `done` when it will
+    /// not move again right away (a key, the end of a drag): the screen is
+    /// then drawn afresh and the size kept in the config file.
+    fn panel_resized(
+        &mut self,
+        terminal: &mut DefaultTerminal,
+        done: bool,
+    ) -> Result<(), std::io::Error> {
+        self.clear_image(Some(terminal))?;
+        if done {
+            self.clear_terminal(terminal)?;
+            if let Some(warning) = self.ctx.save_panel_sizes() {
+                self.ec.send(warning);
+            }
+        }
+        Ok(())
     }
 
     fn update_status_input(

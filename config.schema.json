@@ -296,6 +296,24 @@
               "type": "boolean",
               "description": "Whether to show dates in local timezone.",
               "default": true
+            },
+            "panel": {
+              "type": "string",
+              "enum": ["diff", "actions"],
+              "description": "Right half of the commit detail: the diff of the selected file, or the git actions. Tab switches and saves the choice here.",
+              "default": "diff"
+            },
+            "height_permille": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "description": "Share of the view, in thousandths, the panel under the graph (commit detail, uncommitted changes) takes. Written when the panel is resized (Shift+Up/Down, Ctrl+K/J, or a drag of its top border); `=` removes it. Unset: the panel's height follows `height` and the terminal's."
+            },
+            "left_width_permille": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "description": "Share of that panel's width, in thousandths, its left column takes. Written when the border between its columns is moved (Shift+Left/Right, Ctrl+H/L, or a drag); `=` removes it. Unset: the left column takes the width its contents need, at most 60 %."
             }
           },
           "additionalProperties": false
