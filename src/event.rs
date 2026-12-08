@@ -102,6 +102,9 @@ pub enum AppEvent {
     SelectNewerCommit,
     SelectOlderCommit,
     SelectParentCommit,
+    /// Show in the commit detail the commit the list selected (a click on
+    /// the graph above it).
+    ShowSelectedCommit,
     CopyToClipboard {
         name: String,
         value: String,

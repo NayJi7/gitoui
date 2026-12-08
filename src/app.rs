@@ -332,6 +332,11 @@ pub struct App<'a> {
     /// RefreshUncommitted only when the output actually differs.
     last_status_poll: Option<std::time::Instant>,
     last_status_fingerprint: Option<String>,
+    /// The terminal was cleared: the next turn of the loop draws, whatever
+    /// the other events of its batch say. A click's press opens a view
+    /// (which clears the screen) and its release, read in the same batch,
+    /// would otherwise leave the screen blank.
+    screen_cleared: bool,
     /// Set by the FilesystemChanged handler when the event arrives
     /// during a throttle / dialog / input window and can't fire
     /// view.refresh() immediately. The main loop drains it back to
@@ -698,6 +703,7 @@ impl<'a> App<'a> {
             bg_streaming_drain_pending: false,
             last_status_poll: None,
             last_status_fingerprint: None,
+            screen_cleared: false,
             deferred_auto_refresh: false,
             spinner_visible_until,
             brand_logo,
@@ -842,7 +848,8 @@ impl App<'_> {
                 }
             }
 
-            if needs_draw {
+            let screen_cleared = std::mem::take(&mut self.screen_cleared);
+            if needs_draw || screen_cleared {
                 // Catch any queued bg-stream batches that arrived
                 // while a non-list view was active: they'll only
                 // become visible to the user if we extend the list
@@ -1116,6 +1123,7 @@ impl App<'_> {
                                                     selected: 0,
                                                     height: 20,
                                                     scroll_to_top: true,
+                                                    offscreen_offset: None,
                                                 },
                                                 pending_notification: Some(format!(
                                                     "Switched to {}",
@@ -1389,7 +1397,7 @@ impl App<'_> {
                     }
                     AppEvent::Mouse(mouse) => {
                         let selection_before = self.text_selection;
-                        needs_draw = match self.select_with_mouse(mouse) {
+                        let draw = match self.select_with_mouse(mouse) {
                             MouseSelection::Handled(draw) => draw,
                             MouseSelection::Ignored => self.handle_mouse_event(mouse, terminal)?,
                             MouseSelection::Click(press) => {
@@ -1398,6 +1406,16 @@ impl App<'_> {
                                 let released = self.handle_mouse_event(mouse, terminal)?;
                                 pressed || released
                             }
+                        };
+                        // A mouse event that changes nothing does not cost a
+                        // redraw, but it must not cancel the one an earlier
+                        // event of this batch asked for: a click's release
+                        // read with its press would leave what the press
+                        // opened or selected undrawn.
+                        needs_draw = if drained == 0 {
+                            draw
+                        } else {
+                            needs_draw || draw
                         };
                         // The highlight has to appear or go away.
                         if self.text_selection != selection_before {
@@ -1433,6 +1451,7 @@ impl App<'_> {
                                         selected: 0,
                                         height: 0,
                                         scroll_to_top: true,
+                                        offscreen_offset: None,
                                     },
                                     pending_notification: None,
                                 },
@@ -1619,6 +1638,11 @@ impl App<'_> {
                     }
                     AppEvent::SelectParentCommit => {
                         self.select_parent_commit();
+                    }
+                    AppEvent::ShowSelectedCommit => {
+                        if let View::Detail(ref mut view) = self.view {
+                            view.show_selected_commit(self.repository);
+                        }
                     }
                     AppEvent::CopyToClipboard { name, value } => {
                         self.copy_to_clipboard(name, value);
@@ -2402,6 +2426,7 @@ impl App<'_> {
                                         selected: 0,
                                         height: 20,
                                         scroll_to_top: true,
+                                        offscreen_offset: None,
                                     },
                                     pending_notification: Some(format!("Switched to {}", path)),
                                 },
@@ -4258,6 +4283,7 @@ impl<'a> App<'a> {
                                         selected: 0,
                                         height: 20,
                                         scroll_to_top: true,
+                                        offscreen_offset: None,
                                     },
                                     pending_notification: Some(format!(
                                         "Switched to {}",
@@ -4598,6 +4624,7 @@ impl<'a> App<'a> {
     /// Clear the terminal display and mark header images dirty for re-upload.
     fn clear_terminal(&mut self, terminal: &mut DefaultTerminal) -> Result<(), std::io::Error> {
         terminal.clear()?;
+        self.screen_cleared = true;
         self.invalidate_header();
         Ok(())
     }
@@ -4629,6 +4656,11 @@ impl<'a> App<'a> {
         let commit_list_state = match self.view {
             View::List(ref mut view) => view.take_list_state(),
             View::UserCommand(ref mut view) => view.take_list_state(),
+            // A click on a commit of the graph above the uncommitted changes.
+            View::Uncommitted(ref mut view) => match view.take_list_state() {
+                Some(state) => state,
+                None => return,
+            },
             _ => return,
         };
         let (commit, changes, refs) = selected_commit_details(self.repository, &commit_list_state);
@@ -5100,6 +5132,7 @@ impl<'a> App<'a> {
                             selected: 0,
                             height: 0,
                             scroll_to_top: true,
+                            offscreen_offset: None,
                         },
                         pending_notification: None,
                     }));
@@ -5832,6 +5865,7 @@ impl<'a> App<'a> {
                             selected: 0,
                             height: 0,
                             scroll_to_top: true,
+                            offscreen_offset: None,
                         },
                         pending_notification: None,
                     }));
@@ -6020,6 +6054,7 @@ impl<'a> App<'a> {
                             selected: 0,
                             height: 0,
                             scroll_to_top: true,
+                            offscreen_offset: None,
                         },
                         pending_notification: None,
                     }));
@@ -6040,6 +6075,7 @@ impl<'a> App<'a> {
                             selected: 0,
                             height: 0,
                             scroll_to_top: true,
+                            offscreen_offset: None,
                         },
                         pending_notification: None,
                     }));
@@ -6156,6 +6192,7 @@ impl<'a> App<'a> {
                             selected: 0,
                             height: 20,
                             scroll_to_top: false,
+                            offscreen_offset: None,
                         },
                         pending_notification: None,
                     }));
@@ -6730,6 +6767,7 @@ impl<'a> App<'a> {
                             selected: 0,
                             height: 20,
                             scroll_to_top: false,
+                            offscreen_offset: None,
                         },
                         pending_notification: Some("Config reloaded".into()),
                     },
@@ -6956,6 +6994,7 @@ impl<'a> App<'a> {
                             selected: 0,
                             height: 20,
                             scroll_to_top: false,
+                            offscreen_offset: None,
                         }),
                         pending_notification: None,
                     }));
@@ -6984,6 +7023,7 @@ impl<'a> App<'a> {
                         selected: 0,
                         height: 20,
                         scroll_to_top: false,
+                        offscreen_offset: None,
                     },
                     pending_notification: None,
                 }));
@@ -7002,6 +7042,7 @@ impl<'a> App<'a> {
                     selected: 0,
                     height: 20,
                     scroll_to_top: false,
+                    offscreen_offset: None,
                 },
                 pending_notification: None,
             }));
@@ -7128,6 +7169,8 @@ impl<'a> App<'a> {
             MouseEventKind::ScrollUp => {
                 if self.dir_input.active {
                     self.dir_input.scroll_by(-3);
+                } else if self.view.handle_wheel(mouse.column, mouse.row, -3) {
+                    // The view scrolled the pane under the mouse.
                 } else {
                     self.handle_view_event_clearing_detail_avatar(
                         crate::event::UserEventWithCount::new(crate::event::UserEvent::ScrollUp, 3),
@@ -7143,6 +7186,8 @@ impl<'a> App<'a> {
             MouseEventKind::ScrollDown => {
                 if self.dir_input.active {
                     self.dir_input.scroll_by(3);
+                } else if self.view.handle_wheel(mouse.column, mouse.row, 3) {
+                    // The view scrolled the pane under the mouse.
                 } else {
                     self.handle_view_event_clearing_detail_avatar(
                         crate::event::UserEventWithCount::new(
@@ -7233,6 +7278,7 @@ impl<'a> App<'a> {
                                                             selected: 0,
                                                             height: 20,
                                                             scroll_to_top: true,
+                                                            offscreen_offset: None,
                                                         },
                                                     pending_notification: Some(format!(
                                                         "Switched to {}",
@@ -7535,6 +7581,7 @@ impl<'a> App<'a> {
                             selected: 0,
                             height: 20,
                             scroll_to_top: false,
+                            offscreen_offset: None,
                         },
                         pending_notification: Some(msg),
                     }));
@@ -7859,6 +7906,7 @@ impl<'a> App<'a> {
                                 selected: 0,
                                 height: 20,
                                 scroll_to_top: false,
+                                offscreen_offset: None,
                             },
                             pending_notification: None,
                         }));
@@ -7895,6 +7943,7 @@ impl<'a> App<'a> {
                             selected: 0,
                             height: 20,
                             scroll_to_top: false,
+                            offscreen_offset: None,
                         },
                         pending_notification: Some("Operation completed successfully".into()),
                     }));
@@ -7933,6 +7982,7 @@ impl<'a> App<'a> {
             View::Refs(ref mut view) => Some(view.take_list_state()),
             View::BranchDetail(ref mut view) => view.take_list_state(),
             View::TagDetail(ref mut view) => view.take_list_state(),
+            View::Uncommitted(ref mut view) => view.take_list_state(),
             _ => None,
         };
         let repo_path = self.repository.path();
@@ -7983,6 +8033,7 @@ impl<'a> App<'a> {
             View::Refs(ref mut view) => Some(view.take_list_state()),
             View::BranchDetail(ref mut view) => view.take_list_state(),
             View::TagDetail(ref mut view) => view.take_list_state(),
+            View::Uncommitted(ref mut view) => view.take_list_state(),
             _ => None,
         };
         let repo_path = self.repository.path();

@@ -507,6 +507,24 @@ impl<'a> CommitListState<'a> {
             self.avatars_fully_prepared = false; // visible set may change
         }
         self.height = height;
+        // No row to show (a terminal too small for the list): nothing to fit
+        // the selection into, and `selected - height + 1` below would
+        // overflow. It is fitted again once there is room.
+        if height == 0 {
+            return;
+        }
+
+        // The wheel scrolled the selected commit out of view (in a view
+        // that keeps it there, see `scroll_viewport`): it stays the selected
+        // one. Only the viewport is kept within the list.
+        if !self.selected_visible {
+            let max_offset = self.total.saturating_sub(self.height);
+            if self.offset > max_offset {
+                self.offset = max_offset;
+            }
+            self.sync_visual_from_abs();
+            return;
+        }
 
         if self.total > self.height && self.total - self.height < self.offset {
             let diff = self.offset - (self.total - self.height);
@@ -1073,6 +1091,88 @@ impl<'a> CommitListState<'a> {
             self.sync_visual_from_abs();
             self.avatars_fully_prepared = false;
         }
+    }
+
+    /// After the wheel scrolled the list view: a selection pushed off the
+    /// screen follows on the edge row instead of staying out of view, so
+    /// the highlighted commit is always one the user can see.
+    pub fn keep_selection_on_screen(&mut self) {
+        if self.selected_visible || self.height == 0 {
+            return;
+        }
+        self.selected = self.selected.min(self.height - 1);
+        if self.offset + self.selected >= self.total {
+            self.selected = self.total.saturating_sub(self.offset + 1);
+        }
+        self.mark_selection_committed();
+    }
+
+    /// Scroll the viewport by `rows` (down when positive) without touching
+    /// the selected commit, which may go out of view and stays selected:
+    /// what the commit detail and the uncommitted changes need, since their
+    /// panel shows the selected one.
+    pub fn scroll_viewport(&mut self, rows: isize) {
+        for _ in 0..rows.unsigned_abs() {
+            if rows > 0 {
+                self.scroll_down();
+            } else {
+                self.scroll_up();
+            }
+        }
+    }
+
+    /// Bring an off-screen selected commit back into view, scrolling as
+    /// little as needed. Called before the selection moves from where it is,
+    /// and when another view takes the list over.
+    pub fn reveal_selection(&mut self) {
+        if self.selected_visible || self.height == 0 || self.total == 0 {
+            return;
+        }
+        let abs = self.selected_abs.min(self.total - 1);
+        if abs < self.offset {
+            self.offset = abs;
+        } else if abs >= self.offset + self.height {
+            self.offset = abs + 1 - self.height;
+        }
+        self.selected = abs - self.offset;
+        self.avatars_fully_prepared = false;
+        self.mark_selection_committed();
+    }
+
+    /// Index of the commit drawn on screen row `row` (absolute, as the
+    /// mouse reports it) of a list drawn in `area`, if any.
+    pub fn index_at_row(&self, area: Rect, row: u16) -> Option<usize> {
+        let rows = commit_rows_area(area);
+        if row < rows.y {
+            return None;
+        }
+        let visible_row = (row - rows.y) as usize;
+        if visible_row >= self.height.min(rows.height as usize) {
+            return None;
+        }
+        let index = self.offset + visible_row;
+        (index < self.total).then_some(index)
+    }
+
+    /// Whether the selected commit is on screen (the wheel can scroll it
+    /// away in the views that keep it selected).
+    pub fn is_selection_visible(&self) -> bool {
+        self.selected_visible
+    }
+
+    /// Put the viewport back at `offset` after a refresh, the selected commit
+    /// staying where it is, out of view when it is not in that viewport.
+    pub fn restore_offscreen_viewport(&mut self, offset: usize) {
+        let max_offset = self.total.saturating_sub(self.height);
+        self.offset = offset.min(max_offset);
+        self.avatars_fully_prepared = false;
+        self.sync_visual_from_abs();
+    }
+
+    /// Whether the selected commit is the first one of the list (the
+    /// uncommitted changes when there are some), wherever the viewport is.
+    pub fn is_first_selected(&self) -> bool {
+        self.current_selected_index() == 0
     }
 
     pub fn restore_visual_selection(&mut self, visual_row: usize) {
@@ -1773,6 +1873,16 @@ impl<'a> CommitList<'a> {
     }
 }
 
+/// Where the commit rows of a list drawn in `area` go: under the column
+/// headers and their separator, when there is room for them.
+pub fn commit_rows_area(area: Rect) -> Rect {
+    if area.height >= 3 {
+        Rect::new(area.x, area.y + 2, area.width, area.height - 2)
+    } else {
+        area
+    }
+}
+
 impl<'a> StatefulWidget for CommitList<'a> {
     type State = CommitListState<'a>;
 
@@ -1786,14 +1896,8 @@ impl<'a> StatefulWidget for CommitList<'a> {
         // Compute once per render, avoids 4 separate mutex lock/unlock cycles
         let avatars_enabled = self.ctx.avatar_manager.lock().unwrap().is_enabled();
 
-        let (header_area, rows_area) = if area.height >= 3 {
-            (
-                Some(Rect::new(area.x, area.y, area.width, 1)),
-                Rect::new(area.x, area.y + 2, area.width, area.height - 2),
-            )
-        } else {
-            (None, area)
-        };
+        let header_area = (area.height >= 3).then(|| Rect::new(area.x, area.y, area.width, 1));
+        let rows_area = commit_rows_area(area);
 
         // Reserve the bottom row of the commit list area for a
         // "..." loading indicator while the background streamer is
@@ -3497,5 +3601,211 @@ mod tests {
             column_header_text(&UserListColumnType::Date, false),
             " Date"
         );
+    }
+
+    /// A list of `n` commits (the first one the uncommitted changes when
+    /// asked) shown `height` rows at a time.
+    fn list_state(head: &Head, n: usize, uncommitted: bool, height: usize) -> CommitListState<'_> {
+        use crate::graph::{CellWidthType, GraphImageWidthMode, GraphStyle};
+        let commits = (0..n)
+            .map(|i| {
+                let summary = std::sync::Arc::new(CommitSummary {
+                    commit_hash: CommitHash::from(format!("{i:040x}").as_str()),
+                    author_name: "a".into(),
+                    author_email: "a@a".into(),
+                    author_date: chrono::DateTime::parse_from_rfc3339("2024-01-01T00:00:00+00:00")
+                        .unwrap(),
+                    commit_message: format!("commit {i}"),
+                    parent_commit_hashes: vec![],
+                    commit_type: crate::git::CommitType::Commit,
+                });
+                if uncommitted && i == 0 {
+                    CommitInfo::new_uncommitted(summary, Color::Reset, 0, 1, 0, 0, None)
+                } else {
+                    CommitInfo::new(summary, vec![], Color::Reset)
+                }
+            })
+            .collect();
+        let graph = crate::graph::Graph {
+            commits: vec![],
+            commit_pos_map: Default::default(),
+            commit_color_map: Default::default(),
+            edges: vec![],
+            max_pos_x: 0,
+            branch_segments: vec![],
+        };
+        let manager = GraphImageManager::new(
+            graph,
+            &crate::color::GraphColorSet::new(&crate::config::GraphColorConfig::default()),
+            CellWidthType::Single,
+            GraphStyle::Rounded,
+            GraphImageWidthMode::Fixed,
+            ImageProtocol::Kitty,
+        );
+        let mut state = CommitListState::new(
+            commits,
+            manager,
+            1,
+            head,
+            FxHashMap::default(),
+            FxHashMap::default(),
+            false,
+            false,
+            false,
+        );
+        state.update_height(height);
+        state
+    }
+
+    fn selected_index(state: &CommitListState) -> usize {
+        state.current_selected_index()
+    }
+
+    #[test]
+    fn the_viewport_scrolls_and_the_selection_stays_out_of_view() {
+        let head = Head::None;
+        let mut state = list_state(&head, 50, false, 10);
+        state.select(3);
+        state.scroll_viewport(12);
+        assert_eq!(state.current_list_status().1, 12);
+        assert!(!state.is_selection_visible());
+        assert_eq!(selected_index(&state), 3);
+        // A render runs `update_height` on every frame: it must not drop
+        // the selection onto the row now on screen.
+        state.update_height(10);
+        state.update_height(8);
+        assert_eq!(selected_index(&state), 3);
+        assert!(!state.is_selection_visible());
+        // Back up to where it shows: highlighted again, at its row.
+        state.scroll_viewport(-10);
+        assert!(state.is_selection_visible());
+        assert_eq!(state.current_list_status(), (1, 2, 8));
+    }
+
+    #[test]
+    fn the_viewport_stops_at_both_ends() {
+        let head = Head::None;
+        let mut state = list_state(&head, 20, false, 10);
+        state.scroll_viewport(-5);
+        assert_eq!(state.current_list_status().1, 0);
+        state.scroll_viewport(100);
+        assert_eq!(state.current_list_status().1, 10);
+        // A taller panel above (a smaller one below): the offset follows.
+        state.update_height(15);
+        assert_eq!(state.current_list_status().1, 5);
+    }
+
+    #[test]
+    fn moving_from_an_off_screen_selection_starts_from_it() {
+        let head = Head::None;
+        let mut state = list_state(&head, 50, false, 10);
+        state.select(30);
+        state.scroll_viewport(-25);
+        assert!(!state.is_selection_visible());
+        state.reveal_selection();
+        assert!(state.is_selection_visible());
+        assert_eq!(selected_index(&state), 30);
+        // Scrolled the least: the selection on the bottom row.
+        assert_eq!(state.current_list_status(), (9, 21, 10));
+        state.select_next();
+        assert_eq!(selected_index(&state), 31);
+
+        state.scroll_viewport(30);
+        state.reveal_selection();
+        assert_eq!(state.current_list_status(), (0, 31, 10));
+    }
+
+    #[test]
+    fn the_list_view_wheel_keeps_the_selection_on_the_edge_row() {
+        let head = Head::None;
+        let mut state = list_state(&head, 50, false, 10);
+        // Scrolled down past it: it is on the top row.
+        state.select(2);
+        state.scroll_viewport(5);
+        state.keep_selection_on_screen();
+        assert!(state.is_selection_visible());
+        assert_eq!(state.current_list_status(), (0, 5, 10));
+        assert_eq!(selected_index(&state), 5);
+        // Scrolled up past it: the bottom row.
+        state.select(14);
+        state.scroll_viewport(-5);
+        state.keep_selection_on_screen();
+        assert_eq!(state.current_list_status(), (9, 0, 10));
+        assert_eq!(selected_index(&state), 9);
+        // Still in view: it does not move.
+        state.select(4);
+        state.scroll_viewport(2);
+        state.keep_selection_on_screen();
+        assert_eq!(selected_index(&state), 4);
+    }
+
+    #[test]
+    fn a_refresh_puts_the_scrolled_viewport_back() {
+        let head = Head::None;
+        let mut state = list_state(&head, 50, false, 10);
+        state.select(4);
+        state.scroll_viewport(20);
+        let context = crate::view::ListRefreshViewContext::from(&state);
+        assert_eq!(context.offscreen_offset, Some(20));
+        assert!(!context.scroll_to_top);
+
+        let mut rebuilt = list_state(&head, 50, false, 10);
+        rebuilt.select_commit_hash(&CommitHash::from(context.commit_hash.as_str()));
+        rebuilt.restore_offscreen_viewport(context.offscreen_offset.unwrap());
+        assert_eq!(rebuilt.current_list_status().1, 20);
+        assert_eq!(selected_index(&rebuilt), 4);
+        assert!(!rebuilt.is_selection_visible());
+    }
+
+    #[test]
+    fn scrolled_away_from_the_first_commit_is_not_scrolled_to_the_top() {
+        let head = Head::None;
+        let mut state = list_state(&head, 50, true, 10);
+        // The uncommitted changes selected, the graph scrolled down and back:
+        // the selection is still the first row.
+        state.scroll_viewport(3);
+        state.scroll_viewport(-3);
+        let context = crate::view::ListRefreshViewContext::from(&state);
+        assert!(context.scroll_to_top);
+        // A commit further down selected, scrolled out of view above row 0's
+        // offset: what counts is the commit, not the stale row.
+        state.select(25);
+        state.scroll_viewport(-25);
+        let context = crate::view::ListRefreshViewContext::from(&state);
+        assert!(!context.scroll_to_top);
+        assert_eq!(context.offscreen_offset, Some(0));
+    }
+
+    #[test]
+    fn the_row_under_the_mouse_is_found_below_the_headers() {
+        let head = Head::None;
+        let mut state = list_state(&head, 50, false, 10);
+        state.scroll_viewport(7);
+        // Drawn at y = 2: headers on rows 2 and 3, commits from row 4.
+        let area = Rect::new(0, 2, 80, 12);
+        assert_eq!(state.index_at_row(area, 2), None);
+        assert_eq!(state.index_at_row(area, 3), None);
+        assert_eq!(state.index_at_row(area, 4), Some(7));
+        assert_eq!(state.index_at_row(area, 13), Some(16));
+        assert_eq!(state.index_at_row(area, 14), None);
+        // Past the last commit: nothing.
+        let mut short = list_state(&head, 3, false, 10);
+        short.update_height(10);
+        assert_eq!(short.index_at_row(area, 6), Some(2));
+        assert_eq!(short.index_at_row(area, 7), None);
+    }
+
+    #[test]
+    fn an_empty_or_unsized_list_does_not_panic() {
+        let head = Head::None;
+        let mut state = list_state(&head, 0, false, 0);
+        state.scroll_viewport(5);
+        state.reveal_selection();
+        state.keep_selection_on_screen();
+        assert_eq!(state.index_at_row(Rect::new(0, 0, 10, 5), 3), None);
+        let mut state = list_state(&head, 5, false, 0);
+        state.scroll_viewport(-5);
+        state.reveal_selection();
+        state.keep_selection_on_screen();
     }
 }
