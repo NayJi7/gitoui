@@ -134,6 +134,8 @@ pub struct DetailView<'a> {
     ctx: Rc<AppContext>,
     tx: Sender,
     list_height: usize,
+    /// Where the commit graph was drawn last, for the mouse.
+    list_area: Option<Rect>,
     detail_area: Option<Rect>,
 
     /// Diffs loaded for the preview of the right half, by file path, all of
@@ -169,6 +171,7 @@ impl<'a> DetailView<'a> {
             ctx,
             tx,
             list_height: 0,
+            list_area: None,
             detail_area: None,
             preview_cache: Default::default(),
             preview_hash: String::new(),
@@ -474,6 +477,7 @@ impl<'a> DetailView<'a> {
 
     pub fn render(&mut self, f: &mut Frame, area: Rect) {
         let [list_area, detail_area] = self.split_areas(area);
+        self.list_area = Some(list_area);
         self.detail_area = Some(detail_area);
 
         match &self.pr_origin {
@@ -531,8 +535,9 @@ impl<'a> DetailView<'a> {
     pub fn update_layout(&mut self, area: Rect) {
         let [list_area, _] = self.split_areas(area);
         self.list_height = list_area.height as usize;
-        self.as_mut_list_state()
-            .update_height(list_area.height as usize);
+        // The rows under the column headers, as the list widget counts them.
+        let rows = crate::widget::commit_list::commit_rows_area(list_area).height;
+        self.as_mut_list_state().update_height(rows as usize);
     }
 
     pub fn prepare_graph_uploads(&mut self) {
@@ -569,7 +574,11 @@ impl<'a> DetailView<'a> {
     }
 
     pub fn take_list_state(&mut self) -> CommitListState<'a> {
-        self.commit_list_state.take().unwrap()
+        let mut state = self.commit_list_state.take().unwrap();
+        // The view that takes the list over moves its selection from where
+        // it is: the wheel may have scrolled it out of view here.
+        state.reveal_selection();
+        state
     }
 
     fn as_mut_list_state(&mut self) -> &mut CommitListState<'a> {
@@ -613,11 +622,20 @@ impl<'a> DetailView<'a> {
         self.update_selected_commit(repository, |state| state.select_parent());
     }
 
+    /// Show the commit the list has selected (a click on the graph chose it).
+    pub fn show_selected_commit(&mut self, repository: &Repository) {
+        if *self.as_list_state().selected_commit_hash() == self.commit.commit_hash {
+            return;
+        }
+        self.update_selected_commit(repository, |_| {});
+    }
+
     fn update_selected_commit<F>(&mut self, repository: &Repository, update_commit_list_state: F)
     where
         F: FnOnce(&mut CommitListState<'a>),
     {
         let commit_list_state = self.as_mut_list_state();
+        commit_list_state.reveal_selection();
         update_commit_list_state(commit_list_state);
         let selected = commit_list_state.selected_commit_hash().clone();
         let (commit, changes) = repository.commit_detail(&selected);
@@ -653,7 +671,61 @@ impl<'a> DetailView<'a> {
         self.tx.send(AppEvent::Refresh(context));
     }
 
+    /// Whether screen row `row` is in the commit graph above the panel.
+    fn is_over_list(&self, row: u16) -> bool {
+        self.list_area
+            .is_some_and(|a| row >= a.y && row < a.y.saturating_add(a.height))
+    }
+
+    /// The wheel over the commit graph scrolls the graph, and leaves the
+    /// commit shown as it is. Elsewhere it is the usual scroll event.
+    pub fn handle_wheel(&mut self, _col: u16, row: u16, rows: isize) -> bool {
+        if !self.is_over_list(row) {
+            return false;
+        }
+        // A pull request's commit has a note in place of the graph: nothing
+        // to scroll there, and the details below are not under the mouse.
+        if self.pr_origin.is_none() {
+            self.as_mut_list_state().scroll_viewport(rows);
+        }
+        true
+    }
+
+    /// A click on the commit graph: on a branch or a tag, its page; on a
+    /// commit, that commit in this panel; on the uncommitted changes, them.
+    fn handle_list_click(&mut self, col: u16, row: u16) {
+        if self.pr_origin.is_some() {
+            return;
+        }
+        let Some(list_area) = self.list_area else {
+            return;
+        };
+        let state = self.as_list_state();
+        if let Some(branch_name) = state.branch_at_position(col, row) {
+            self.tx.send(AppEvent::OpenBranchDetail { branch_name });
+            return;
+        }
+        if let Some(tag_name) = state.tag_at_position(col, row) {
+            self.tx.send(AppEvent::OpenTagDetail { tag_name });
+            return;
+        }
+        let Some(index) = state.index_at_row(list_area, row) else {
+            return;
+        };
+        let state = self.as_mut_list_state();
+        state.select(index);
+        if state.is_uncommitted_selected() {
+            self.tx.send(AppEvent::OpenUncommitted);
+        } else {
+            self.tx.send(AppEvent::ShowSelectedCommit);
+        }
+    }
+
     pub fn handle_click(&mut self, col: u16, row: u16) {
+        if self.is_over_list(row) {
+            self.handle_list_click(col, row);
+            return;
+        }
         let row = row as usize;
         let Some(detail_area) = self.detail_area else {
             return;
@@ -716,6 +788,23 @@ impl<'a> DetailView<'a> {
         };
         let detail_y = detail_area.y as usize;
         self.mouse_on_side = row >= detail_y && col >= self.side_x(detail_area);
+
+        // Over the graph: its branch and tag labels show they can be clicked.
+        let over_list = self.is_over_list(row as u16) && self.pr_origin.is_none();
+        let (branch, tag) = if over_list {
+            let state = self.as_list_state();
+            let branch = state.branch_at_position(col, row as u16);
+            let tag = branch
+                .is_none()
+                .then(|| state.tag_at_position(col, row as u16))
+                .flatten();
+            (branch, tag)
+        } else {
+            (None, None)
+        };
+        let state = self.as_mut_list_state();
+        state.set_hovered_branch(branch);
+        state.set_hovered_tag(tag);
 
         if row < detail_y {
             freeze_selection(&mut self.commit_detail_state);

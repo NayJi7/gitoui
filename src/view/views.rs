@@ -398,10 +398,13 @@ impl<'a> View<'a> {
     }
 
     pub fn of_list(
-        commit_list_state: CommitListState<'a>,
+        mut commit_list_state: CommitListState<'a>,
         ctx: Rc<AppContext>,
         tx: Sender,
     ) -> Self {
+        // Back on the list, the selected commit is on screen even when the
+        // wheel had scrolled it away in the view the list comes from.
+        commit_list_state.reveal_selection();
         View::List(Box::new(ListView::new(commit_list_state, ctx, tx)))
     }
 
@@ -617,6 +620,17 @@ impl<'a> View<'a> {
                 view.handle_mouse_move(col, row);
                 true
             }
+            _ => false,
+        }
+    }
+
+    /// The mouse wheel at (`col`, `row`), `rows` rows down (negative: up).
+    /// True when the view scrolled what is under the mouse itself; false
+    /// sends the wheel on as the usual scroll event.
+    pub fn handle_wheel(&mut self, col: u16, row: u16, rows: isize) -> bool {
+        match self {
+            View::Detail(view) => view.handle_wheel(col, row, rows),
+            View::Uncommitted(view) => view.handle_wheel(col, row, rows),
             _ => false,
         }
     }
@@ -904,6 +918,10 @@ pub struct ListRefreshViewContext {
     pub selected: usize,
     pub height: usize,
     pub scroll_to_top: bool,
+    /// The wheel had scrolled the selected commit out of view (in the
+    /// commit detail): the viewport to put back, with the selection still
+    /// out of it, so a refresh does not make the graph jump.
+    pub offscreen_offset: Option<usize>,
 }
 
 impl From<&CommitListState<'_>> for ListRefreshViewContext {
@@ -912,12 +930,16 @@ impl From<&CommitListState<'_>> for ListRefreshViewContext {
         let (selected, offset, height) = list_state.current_list_status();
         // If the selected commit is the top one and there is no offset, it means the list is already scrolled to the top.
         // In this case, we set scroll_to_top to true to indicate that the view should be scrolled to the top after refresh.
-        let scroll_to_top = selected == 0 && offset == 0;
+        // The selected commit can be out of view (scrolled away with the
+        // wheel in the commit detail): what counts is which one it is.
+        let scroll_to_top = selected == 0 && offset == 0 && list_state.is_first_selected();
+        let offscreen_offset = (!list_state.is_selection_visible()).then_some(offset);
         ListRefreshViewContext {
             commit_hash,
             selected,
             height,
             scroll_to_top,
+            offscreen_offset,
         }
     }
 }

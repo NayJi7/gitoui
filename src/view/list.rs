@@ -112,11 +112,13 @@ impl<'a> ListView<'a> {
                     for _ in 0..count {
                         self.as_mut_list_state().scroll_down();
                     }
+                    self.as_mut_list_state().keep_selection_on_screen();
                 }
                 UserEvent::ScrollUp => {
                     for _ in 0..count {
                         self.as_mut_list_state().scroll_up();
                     }
+                    self.as_mut_list_state().keep_selection_on_screen();
                 }
                 UserEvent::PageDown => {
                     for _ in 0..count {
@@ -602,6 +604,7 @@ impl<'a> ListView<'a> {
             selected,
             height,
             scroll_to_top,
+            offscreen_offset,
         } = list_context;
         let list_state = self.as_mut_list_state();
         list_state.reset_height(*height);
@@ -609,7 +612,9 @@ impl<'a> ListView<'a> {
             list_state.select_first();
         } else {
             list_state.select_commit_hash(&CommitHash::from(commit_hash.as_str()));
-            if list_state.total() > *height {
+            if let Some(offset) = offscreen_offset {
+                list_state.restore_offscreen_viewport(*offset);
+            } else if list_state.total() > *height {
                 list_state.restore_visual_selection(*selected);
             }
         }
