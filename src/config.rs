@@ -1228,8 +1228,7 @@ impl ConfigDiagnostic {
             details: err.to_string().lines().map(str::to_string).collect(),
             path: Some(path),
             hint: Some(
-                "Docs: https://gitoui.nayji7.xyz/configurations/config-file-format/"
-                    .to_string(),
+                "Docs: https://gitoui.nayji7.xyz/configurations/config-file-format/".to_string(),
             ),
         }
     }
@@ -1248,8 +1247,7 @@ impl ConfigDiagnostic {
             details,
             path,
             hint: Some(
-                "Docs: https://gitoui.nayji7.xyz/configurations/config-file-format/"
-                    .to_string(),
+                "Docs: https://gitoui.nayji7.xyz/configurations/config-file-format/".to_string(),
             ),
         }
     }
@@ -1276,18 +1274,14 @@ impl ConfigDiagnostic {
                     d
                 },
                 path: None,
-                hint: Some(
-                    "Docs: https://gitoui.nayji7.xyz/configurations/themes/".to_string(),
-                ),
+                hint: Some("Docs: https://gitoui.nayji7.xyz/configurations/themes/".to_string()),
             },
             ThemeLoadError::BadFile { path, source } => Self {
                 title: "theme file invalid",
                 summary: "Could not parse the custom theme TOML".to_string(),
                 details: source.to_string().lines().map(str::to_string).collect(),
                 path: Some(path),
-                hint: Some(
-                    "Docs: https://gitoui.nayji7.xyz/configurations/themes/".to_string(),
-                ),
+                hint: Some("Docs: https://gitoui.nayji7.xyz/configurations/themes/".to_string()),
             },
             ThemeLoadError::UnknownBase { path, name, base } => Self {
                 title: "theme inherits unknown base",
@@ -1300,9 +1294,7 @@ impl ConfigDiagnostic {
                     d
                 },
                 path: Some(path),
-                hint: Some(
-                    "Docs: https://gitoui.nayji7.xyz/configurations/themes/".to_string(),
-                ),
+                hint: Some("Docs: https://gitoui.nayji7.xyz/configurations/themes/".to_string()),
             },
             ThemeLoadError::Io { path, source } => Self {
                 title: "theme file unreadable",
@@ -1343,8 +1335,7 @@ impl ConfigDiagnostic {
             details: Vec::new(),
             path,
             hint: Some(
-                "Docs: https://gitoui.nayji7.xyz/configurations/config-file-format/"
-                    .to_string(),
+                "Docs: https://gitoui.nayji7.xyz/configurations/config-file-format/".to_string(),
             ),
         }
     }
