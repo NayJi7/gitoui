@@ -1,6 +1,6 @@
 # gitoui installer for Windows (PowerShell 5.1 or later).
 #
-#   irm https://gitoui.nayji7.dev/install.ps1 | iex
+#   irm https://gitoui.nayji7.xyz/install.ps1 | iex
 #
 # Downloads the latest release (or $env:GITOUI_VERSION), checks its SHA256
 # against checksum.txt, installs gitoui.exe into $env:INSTALL_DIR (default

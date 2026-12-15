@@ -25,7 +25,7 @@
   <img src="https://raw.githubusercontent.com/NayJi7/gitoui/master/assets/readme/demo.gif" alt="gitoui demo" width="900">
 </p>
 
-**gitoui** ([`/ʒi.tu.i/`](https://gitoui.nayji7.dev/faq/#how-do-i-pronounce-gitoui)) is a terminal git client. It started as a fork of [serie](https://github.com/lusingander/serie), a beautifully-rendered `git log --graph` viewer, and grew into a daily-driver TUI that covers diffs, staging, blame, history, interactive rebase, conflict resolution, and GitHub Pull Requests / Issues.
+**gitoui** ([`/ʒi.tu.i/`](https://gitoui.nayji7.xyz/faq/#how-do-i-pronounce-gitoui)) is a terminal git client. It started as a fork of [serie](https://github.com/lusingander/serie), a beautifully-rendered `git log --graph` viewer, and grew into a daily-driver TUI that covers diffs, staging, blame, history, interactive rebase, conflict resolution, and GitHub Pull Requests / Issues.
 
 [gitoui_film](https://github.com/user-attachments/assets/2c8f6e42-e478-4212-b3d5-7d674e455b8e)
 
@@ -47,20 +47,20 @@ The commit graph stays serie's: pre-rendered images sent inline through your ter
 - Windows support (experimental): PowerShell installer, and the graph and avatars as real images in Windows Terminal (Sixel, detected at startup).
 - Eleven built-in themes (Tokyo Night, Dracula, Catppuccin, Gruvbox, Nord, Solarized, One Dark, Monokai Pro, PowerShell), and a `.toml` in `~/.config/gitoui/themes/` for your own.
 
-Full feature tour at [gitoui.nayji7.dev/introduction/](https://gitoui.nayji7.dev/introduction/).
+Full feature tour at [gitoui.nayji7.xyz/introduction/](https://gitoui.nayji7.xyz/introduction/).
 
 ## Install
 
 One-liner for Linux + macOS (auto-detects OS/arch, drops `gitoui` into `~/.local/bin`):
 
 ```sh
-curl -fsSL https://gitoui.nayji7.dev/install.sh | sh
+curl -fsSL https://gitoui.nayji7.xyz/install.sh | sh
 ```
 
 On Windows (experimental), in PowerShell (installs `gitoui.exe` into `%LOCALAPPDATA%\Programs\gitoui`):
 
 ```powershell
-irm https://gitoui.nayji7.dev/install.ps1 | iex
+irm https://gitoui.nayji7.xyz/install.ps1 | iex
 ```
 
 Or with Homebrew on macOS and Linux:
@@ -75,13 +75,13 @@ Or via Cargo from crates.io:
 cargo install gitoui
 ```
 
-For pinned versions, manual downloads, or building from source, see the [installation guide](https://gitoui.nayji7.dev/getting-started/installation/).
+For pinned versions, manual downloads, or building from source, see the [installation guide](https://gitoui.nayji7.xyz/getting-started/installation/).
 
 ### Terminals
 
 Linux, macOS and Windows (experimental). The graph and avatars are drawn as inline images in terminals that speak an image protocol: Ghostty, Kitty, WezTerm, iTerm2, Konsole, foot (Sixel), and **Windows Terminal** (Sixel, detected at startup, in PowerShell and cmd). Anywhere else (Alacritty, Terminal.app, …) gitoui falls back to a Unicode box-drawing graph, or force it with `--graph-renderer ascii`.
 
-On Windows, gitoui reads the keyboard through the Windows console, so it runs in Windows Terminal, PowerShell and cmd. Git Bash (mintty) does not provide one: gitoui stops with a message there, use Windows Terminal or `winpty gitoui`. Full matrix in [terminal compatibility](https://gitoui.nayji7.dev/getting-started/compatibility/).
+On Windows, gitoui reads the keyboard through the Windows console, so it runs in Windows Terminal, PowerShell and cmd. Git Bash (mintty) does not provide one: gitoui stops with a message there, use Windows Terminal or `winpty gitoui`. Full matrix in [terminal compatibility](https://gitoui.nayji7.xyz/getting-started/compatibility/).
 
 ## Quick start
 
@@ -90,7 +90,7 @@ cd <your git repo>
 gitoui
 ```
 
-Press `?` for the keymap, `q` to quit. Full docs at [gitoui.nayji7.dev](https://gitoui.nayji7.dev/).
+Press `?` for the keymap, `q` to quit. Full docs at [gitoui.nayji7.xyz](https://gitoui.nayji7.xyz/).
 
 ## Contributing
 

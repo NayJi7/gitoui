@@ -17,9 +17,9 @@ use serde::{Deserialize, Serialize};
 
 const CRATES_URL: &str = "https://crates.io/api/v1/crates/gitoui";
 #[cfg(not(windows))]
-const INSTALL_SH_URL: &str = "https://gitoui.nayji7.dev/install.sh";
+const INSTALL_SH_URL: &str = "https://gitoui.nayji7.xyz/install.sh";
 #[cfg(windows)]
-const INSTALL_PS1_URL: &str = "https://gitoui.nayji7.dev/install.ps1";
+const INSTALL_PS1_URL: &str = "https://gitoui.nayji7.xyz/install.ps1";
 const GH_RELEASES_BASE: &str = "https://github.com/NayJi7/gitoui/releases/download";
 const CACHE_DIRNAME: &str = "gitoui";
 const CACHE_FILENAME: &str = "update.toml";

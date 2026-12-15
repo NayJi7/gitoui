@@ -8,7 +8,7 @@ import starlight from "@astrojs/starlight";
 // by GitHub). `GITOUI_DOCS_BASE` still wins when set explicitly, e.g.
 // to preview a build under a sub-path.
 const base = process.env.GITOUI_DOCS_BASE ?? "";
-const site = "https://gitoui.nayji7.dev";
+const site = "https://gitoui.nayji7.xyz";
 
 // Social preview card (1200x630) shown by Google, GitHub, Slack,
 // X, etc. Crawlers need an absolute URL, so it's built from site+base.
