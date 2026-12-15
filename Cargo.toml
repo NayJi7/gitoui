@@ -1,6 +1,6 @@
 [package]
 name = "gitoui"
-version = "0.5.5"
+version = "0.5.6"
 description = "Say oui to the smoothest git terminal youser experience"
 authors = ["NayJi7 <naayji7@gmail.com>"]
 homepage = "https://gitoui.nayji7.xyz"
