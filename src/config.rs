@@ -1228,7 +1228,7 @@ impl ConfigDiagnostic {
             details: err.to_string().lines().map(str::to_string).collect(),
             path: Some(path),
             hint: Some(
-                "Docs: https://gitoui.nayji7.xyz/configurations/config-file-format.html"
+                "Docs: https://gitoui.nayji7.xyz/configurations/config-file-format/"
                     .to_string(),
             ),
         }
@@ -1248,7 +1248,7 @@ impl ConfigDiagnostic {
             details,
             path,
             hint: Some(
-                "Docs: https://gitoui.nayji7.xyz/configurations/config-file-format.html"
+                "Docs: https://gitoui.nayji7.xyz/configurations/config-file-format/"
                     .to_string(),
             ),
         }
@@ -1277,7 +1277,7 @@ impl ConfigDiagnostic {
                 },
                 path: None,
                 hint: Some(
-                    "Docs: https://gitoui.nayji7.xyz/configurations/themes.html".to_string(),
+                    "Docs: https://gitoui.nayji7.xyz/configurations/themes/".to_string(),
                 ),
             },
             ThemeLoadError::BadFile { path, source } => Self {
@@ -1286,7 +1286,7 @@ impl ConfigDiagnostic {
                 details: source.to_string().lines().map(str::to_string).collect(),
                 path: Some(path),
                 hint: Some(
-                    "Docs: https://gitoui.nayji7.xyz/configurations/themes.html".to_string(),
+                    "Docs: https://gitoui.nayji7.xyz/configurations/themes/".to_string(),
                 ),
             },
             ThemeLoadError::UnknownBase { path, name, base } => Self {
@@ -1301,7 +1301,7 @@ impl ConfigDiagnostic {
                 },
                 path: Some(path),
                 hint: Some(
-                    "Docs: https://gitoui.nayji7.xyz/configurations/themes.html".to_string(),
+                    "Docs: https://gitoui.nayji7.xyz/configurations/themes/".to_string(),
                 ),
             },
             ThemeLoadError::Io { path, source } => Self {
@@ -1330,7 +1330,7 @@ impl ConfigDiagnostic {
             summary: format!("Unknown theme: {name:?}"),
             details,
             path: None,
-            hint: Some("Docs: https://gitoui.nayji7.xyz/configurations/themes.html".to_string()),
+            hint: Some("Docs: https://gitoui.nayji7.xyz/configurations/themes/".to_string()),
         }
     }
 
@@ -1343,7 +1343,7 @@ impl ConfigDiagnostic {
             details: Vec::new(),
             path,
             hint: Some(
-                "Docs: https://gitoui.nayji7.xyz/configurations/config-file-format.html"
+                "Docs: https://gitoui.nayji7.xyz/configurations/config-file-format/"
                     .to_string(),
             ),
         }

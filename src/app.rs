@@ -6683,7 +6683,7 @@ impl<'a> App<'a> {
         if !path.exists() {
             // Seed with a header so the editor opens on something
             // meaningful instead of a blank file.
-            let seed = "# gitoui config, see https://gitoui.nayji7.xyz/configurations/\n";
+            let seed = "# gitoui config, see https://gitoui.nayji7.xyz/configurations/config-file-format/\n";
             if let Err(e) = std::fs::write(&path, seed) {
                 self.ec
                     .send(AppEvent::NotifyError(format!("create config file: {e}")));

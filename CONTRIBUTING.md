@@ -30,7 +30,7 @@ Before proposing a new feature, please review the [Goals](https://gitoui.nayji7.
 
 If the application does not work with your terminal emulator, please first check whether the terminal emulator supports the target image display protocol.
 
-For information on tested terminal emulators, refer to [Compatibility](https://gitoui.nayji7.xyz/getting-started/compatibility.html).
+For information on tested terminal emulators, refer to [Compatibility](https://gitoui.nayji7.xyz/getting-started/compatibility/).
 
 ## Pull Requests
 
