@@ -467,3 +467,22 @@ fn right_and_left_walk_from_the_uncommitted_changes_to_the_commits() {
         t.find("Uncommitted Details").is_some()
     });
 }
+
+#[test]
+fn the_uncommitted_changes_preview_the_diff_like_a_commit() {
+    let (_dir, repo, home) = setup();
+    let t = Tui::start(&repo, &home, 40, 120);
+    let (x, y) = t.find("Uncommitted Changes").unwrap();
+    t.click(x, y);
+    // The right half shows the diff of the selected file, f0.
+    t.wait_for("the diff preview", |t| {
+        t.find("Diff · f0").is_some() && t.find("not committed").is_some()
+    });
+    // Tab: the git actions, and back.
+    t.send(b"\t");
+    t.wait_for("the git actions", |t| {
+        t.find("Git Actions").is_some() && t.find("Diff · f0").is_none()
+    });
+    t.send(b"\t");
+    t.wait_for("the diff again", |t| t.find("Diff · f0").is_some());
+}

@@ -79,7 +79,7 @@ back to disk when the user flips them.
 
 | Key     | Type / default                   | Effect                                                                                                                  |
 |---------|----------------------------------|-------------------------------------------------------------------------------------------------------------------------|
-| `panel` | `diff` / `actions` (default `diff`) | Right half of the commit detail: the diff of the selected file, or the Git Actions. `Tab` switches and saves the choice here. |
+| `panel` | `diff` / `actions` (default `diff`) | Right half of the commit detail and of the uncommitted changes: the diff of the selected file, or the Git Actions. `Tab` switches and saves the choice here. |
 | `height` | int / `20` | Rows the panel under the graph (commit detail, uncommitted changes) takes at least, when it was not resized. It grows to 60% of the view on a tall terminal. |
 | `panel_size` | `auto` / `fixed` (default `auto`) | How long a resize of the panel under the graph lasts. `auto`: until gitoui quits, every launch starts at the automatic size and nothing is written. `fixed`: the size is saved in the two keys below and comes back at the next launch. Also in the Configuration view (`p`), "Panel Size". |
 | `height_permille` | 1-1000 / unset | With `panel_size = "fixed"`: share of the view, in thousandths, the panel under the graph takes once you resized it (`Shift`+`↑`/`↓`, `Ctrl`+`k`/`j`, or a drag of its top border); `=` removes it. Thousandths keep the proportions when the terminal changes size. |

@@ -4,8 +4,10 @@ use ratatui::{crossterm::event::KeyEvent, layout::Rect, Frame};
 
 use crate::{
     app::AppContext,
+    config::DetailPanel,
     event::{AppEvent, DialogKind, Sender, UserEvent, UserEventWithCount},
-    git::status::StatusType,
+    git::{diff::DiffEntry, status::StatusType},
+    view::diff_preview::{PreviewCache, PreviewDiff},
     widget::commit_list::{CommitList, CommitListState},
     widget::uncommitted::{
         UncommittedFile, UncommittedSection, UncommittedState, UncommittedWidget,
@@ -24,7 +26,15 @@ pub struct UncommittedView<'a> {
     /// Where the commit graph was drawn last, for the mouse.
     list_area: Option<Rect>,
     detail_area: Option<Rect>,
+    /// Diffs loaded for the preview of the right half, like in a commit's
+    /// details; emptied when the file lists are reloaded.
+    preview_cache: PreviewCache<'a>,
+    /// The mouse is over the right half: the wheel scrolls the preview.
+    mouse_on_side: bool,
 }
+
+/// What the preview cache of the uncommitted changes belongs to.
+const PREVIEW_OWNER: &str = "uncommitted";
 
 impl<'a> UncommittedView<'a> {
     pub fn new(
@@ -57,12 +67,48 @@ impl<'a> UncommittedView<'a> {
             state,
             list_area: None,
             detail_area: None,
+            preview_cache: Default::default(),
+            mouse_on_side: false,
         }
     }
 
-    pub fn handle_event(&mut self, event_with_count: UserEventWithCount, _key_event: KeyEvent) {
+    /// The file lists were reloaded: the previews may show stale diffs.
+    pub fn files_changed(&mut self) {
+        self.preview_cache.clear();
+    }
+
+    pub fn handle_event(&mut self, event_with_count: UserEventWithCount, key_event: KeyEvent) {
         let event = event_with_count.event;
         let count = event_with_count.count;
+
+        // The right half switches between the diff and the git actions with
+        // the same key as in a commit's details.
+        if self.ctx.keybind.resolve_scoped(&["detail"], key_event) == Some("toggle_panel") {
+            if let Some(warning) = self.ctx.toggle_detail_panel() {
+                self.tx.send(warning);
+            }
+            return;
+        }
+
+        // While the right half shows the diff, the page keys scroll it, and
+        // so does the wheel when the mouse is over it.
+        if self.ctx.detail_panel() == DetailPanel::Diff {
+            let page = self.state.preview.height() as isize;
+            let rows = match event {
+                UserEvent::PageDown => Some(page),
+                UserEvent::PageUp => Some(-page),
+                UserEvent::HalfPageDown => Some(page / 2),
+                UserEvent::HalfPageUp => Some(-page / 2),
+                UserEvent::ScrollDown if self.mouse_on_side => Some(1),
+                UserEvent::ScrollUp if self.mouse_on_side => Some(-1),
+                _ => None,
+            };
+            if let Some(rows) = rows {
+                let times = count.clamp(1, isize::MAX as usize) as isize;
+                self.state.preview.scroll_by(rows.saturating_mul(times));
+                return;
+            }
+        }
 
         match event {
             UserEvent::NavigateDown => {
@@ -169,30 +215,7 @@ impl<'a> UncommittedView<'a> {
                     .send(AppEvent::OpenDialog(DialogKind::CleanUntracked));
             }
             UserEvent::Confirm => {
-                if let Some(file) =
-                    self.state
-                        .selected_file(&self.unstaged, &self.staged, &self.untracked)
-                {
-                    if file.status == StatusType::Unmerged {
-                        // Enter (or click) on a conflicted file opens the
-                        // three-way resolve editor directly, no dedicated
-                        // key, the default action does the right thing.
-                        self.tx.send(AppEvent::OpenConflictEditor {
-                            file_path: file.path.clone(),
-                        });
-                    } else if file.status == StatusType::Deleted {
-                        self.tx.send(AppEvent::NotifyWarn(
-                            "Cannot view diff for a deleted file.".to_string(),
-                        ));
-                    } else {
-                        let is_staged = self.state.section
-                            == crate::widget::uncommitted::UncommittedSection::Staged;
-                        self.tx.send(AppEvent::OpenUncommittedDiff {
-                            file_path: file.path.clone(),
-                            is_staged,
-                        });
-                    }
-                }
+                self.open_selected_file();
             }
             UserEvent::Cancel | UserEvent::Close => {
                 self.tx.send(AppEvent::CloseDetail);
@@ -237,12 +260,86 @@ impl<'a> UncommittedView<'a> {
         }
     }
 
-    /// The file list and the git actions, as last drawn.
+    /// The file list and the right half (diff or git actions), as last drawn.
     fn panel_columns(&self) -> Option<[Rect; 2]> {
-        Some(crate::widget::uncommitted::columns(
-            self.detail_area?,
-            &self.ctx,
-        ))
+        Some(self.panel_widget().columns(self.detail_area?))
+    }
+
+    /// The panel widget for the mouse maths, laid out like the one drawn.
+    fn panel_widget(&self) -> UncommittedWidget<'_> {
+        UncommittedWidget::new(
+            &self.unstaged,
+            &self.staged,
+            &self.untracked,
+            self.ctx.clone(),
+        )
+        .with_diff_layout(self.ctx.detail_panel() == DetailPanel::Diff)
+    }
+
+    /// Opens the selected file: its diff, or the resolve editor for a
+    /// conflict.
+    fn open_selected_file(&self) {
+        let Some(file) = self
+            .state
+            .selected_file(&self.unstaged, &self.staged, &self.untracked)
+        else {
+            return;
+        };
+        if file.status == StatusType::Unmerged {
+            // Enter (or click) on a conflicted file opens the three-way
+            // resolve editor directly, no dedicated key, the default action
+            // does the right thing.
+            self.tx.send(AppEvent::OpenConflictEditor {
+                file_path: file.path.clone(),
+            });
+        } else if file.status == StatusType::Deleted {
+            self.tx.send(AppEvent::NotifyWarn(
+                "Cannot view diff for a deleted file.".to_string(),
+            ));
+        } else {
+            self.tx.send(AppEvent::OpenUncommittedDiff {
+                file_path: file.path.clone(),
+                is_staged: self.state.section == UncommittedSection::Staged,
+            });
+        }
+    }
+
+    /// Load the diff the right half previews, when it shows one, and return
+    /// the path of its file: the diff the full page shows (staged and
+    /// unstaged hunks together, an untracked file as all additions).
+    fn load_preview(&mut self) -> Option<String> {
+        if self.ctx.detail_panel() != DetailPanel::Diff {
+            return None;
+        }
+        let file = self
+            .state
+            .selected_file(&self.unstaged, &self.staged, &self.untracked)?;
+        let path = file.path.clone();
+        let status = file.status.clone();
+        let untracked = self.state.section == UncommittedSection::Untracked;
+        let (ctx, tx) = (&self.ctx, &self.tx);
+        let other_file = self.preview_cache.load(PREVIEW_OWNER, &path, || {
+            if status == StatusType::Unmerged {
+                return PreviewDiff::Missing("Conflict: ↵ opens the resolve editor".to_string());
+            }
+            let entry = if untracked {
+                DiffEntry::load_untracked_file(&ctx.repo_path, &path).map(Some)
+            } else {
+                DiffEntry::load_combined_uncommitted_for_file(&ctx.repo_path, &path, 3)
+                    .map_err(|e| e.to_string())
+            };
+            match entry {
+                Ok(Some(entry)) => PreviewDiff::of_entry(entry, &path, "", ctx, tx),
+                Err(e) if e == "binary" => {
+                    PreviewDiff::Missing("Binary file: no diff to show".to_string())
+                }
+                _ => PreviewDiff::Missing("No changes to show".to_string()),
+            }
+        });
+        if other_file {
+            self.state.preview.reset();
+        }
+        Some(path)
     }
 
     /// Where the borders of the panel are with the sizes in use now, in the
@@ -252,7 +349,7 @@ impl<'a> UncommittedView<'a> {
         let drawn = self.detail_area?;
         let view = self.list_area.map_or(drawn, |list| list.union(drawn));
         let [_, panel] = self.split_areas(view);
-        let [files, _] = crate::widget::uncommitted::columns(panel, &self.ctx);
+        let [files, _] = self.panel_widget().columns(panel);
         Some(crate::view::panel_layout::PanelGeometry {
             view,
             panel,
@@ -272,12 +369,24 @@ impl<'a> UncommittedView<'a> {
             self.list_area = None;
         }
 
+        let preview_path = self.load_preview();
+        // The preview rows, built by the diff page for the width of the right
+        // half (less its border and padding) and the diff mode in use.
+        let width = self.panel_widget().columns(detail_area)[1]
+            .width
+            .saturating_sub(2);
+        let mode = self.ctx.diff_mode();
+        let preview = preview_path
+            .as_deref()
+            .and_then(|path| self.preview_cache.preview(path, width, mode));
         let widget = UncommittedWidget::new(
             &self.unstaged,
             &self.staged,
             &self.untracked,
             self.ctx.clone(),
-        );
+        )
+        .with_diff_layout(self.ctx.detail_panel() == DetailPanel::Diff)
+        .with_diff_preview(preview);
         f.render_stateful_widget(widget, detail_area, &mut self.state);
         self.detail_area = Some(detail_area);
     }
@@ -299,6 +408,14 @@ impl<'a> UncommittedView<'a> {
         if let (Some(detail_area), Some([files_area, actions_area])) =
             (self.detail_area, self.panel_columns())
         {
+            if col >= actions_area.x
+                && row >= detail_area.y
+                && self.ctx.detail_panel() == DetailPanel::Diff
+            {
+                // A click on the preview opens the full diff of that file.
+                self.open_selected_file();
+                return;
+            }
             if col >= actions_area.x && row >= detail_area.y {
                 // The border, the title and its underline are not actions.
                 let action_bar_row = (row - detail_area.y)
@@ -393,29 +510,7 @@ impl<'a> UncommittedView<'a> {
 
             // Open diff only when clicking directly on a file
             if clicked_on_file {
-                if let Some(file) =
-                    self.state
-                        .selected_file(&self.unstaged, &self.staged, &self.untracked)
-                {
-                    if file.status == StatusType::Unmerged {
-                        // Click on a conflicted file opens the resolve editor
-                        // same default action as Enter, no extra hotkey needed.
-                        self.tx.send(AppEvent::OpenConflictEditor {
-                            file_path: file.path.clone(),
-                        });
-                    } else if file.status == StatusType::Deleted {
-                        self.tx.send(AppEvent::NotifyWarn(
-                            "Cannot view diff for a deleted file.".to_string(),
-                        ));
-                    } else {
-                        let is_staged = self.state.section
-                            == crate::widget::uncommitted::UncommittedSection::Staged;
-                        self.tx.send(AppEvent::OpenUncommittedDiff {
-                            file_path: file.path.clone(),
-                            is_staged,
-                        });
-                    }
-                }
+                self.open_selected_file();
             }
         }
     }
@@ -435,6 +530,11 @@ impl<'a> UncommittedView<'a> {
         if let (Some(detail_area), Some([files_area, actions_area])) =
             (self.detail_area, self.panel_columns())
         {
+            self.mouse_on_side = col >= actions_area.x && row >= detail_area.y;
+            if self.mouse_on_side && self.ctx.detail_panel() == DetailPanel::Diff {
+                self.state.hovered_action = None;
+                return;
+            }
             // Action bar hover (right side)
             if col >= actions_area.x && row >= detail_area.y {
                 // The border, the title and its underline are not actions.
@@ -677,6 +777,13 @@ impl<'a> UncommittedView<'a> {
             }
         };
         let mut parts = Vec::new();
+        let toggle = kb.primary_scoped_key(&["detail"], "toggle_panel");
+        if !toggle.is_empty() {
+            parts.push(match self.ctx.detail_panel() {
+                DetailPanel::Diff => format!("{toggle}:actions"),
+                DetailPanel::Actions => format!("{toggle}:diff"),
+            });
+        }
         if has_conflicts {
             parts.push(global(crate::event::UserEvent::Stage, "resolve"));
         } else if has_unstaged {

@@ -817,6 +817,13 @@ fn sections(kb: &KeyBinds) -> Vec<HelpSection> {
                 lit("Up / Down", "Navigate files (Staged, Unstaged, Untracked)"),
                 lit("Right", "Open the commit below (the latest one)"),
                 lit("↵", "Open diff of the focused file"),
+                ss(
+                    kb,
+                    &["detail"],
+                    "toggle_panel",
+                    "Right panel: diff of the selected file / Git Actions",
+                ),
+                lit("PageUp / PageDown", "Scroll the diff (also Ctrl+U / Ctrl+D)"),
                 sg(kb, UserEvent::Refresh, "Refresh file lists"),
                 lit("", ""),
                 lit("Staging", ""),

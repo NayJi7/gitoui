@@ -8439,6 +8439,7 @@ impl<'a> App<'a> {
                 .map(|f| convert(f, false))
                 .collect();
 
+            view.files_changed();
             if let Some(ref path) = selected_path {
                 view.reselect(path);
             }

@@ -300,7 +300,7 @@
             "panel": {
               "type": "string",
               "enum": ["diff", "actions"],
-              "description": "Right half of the commit detail: the diff of the selected file, or the git actions. Tab switches and saves the choice here.",
+              "description": "Right half of the commit detail and of the uncommitted changes: the diff of the selected file, or the git actions. Tab switches and saves the choice here.",
               "default": "diff"
             },
             "panel_size": {
