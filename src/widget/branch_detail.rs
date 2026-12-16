@@ -456,7 +456,8 @@ impl BranchDetail<'_> {
         avatar_manager.prefetch(vec![self.metadata.tip_hash.clone()], email);
         avatar_manager.ensure_uploaded(email, 1, false, self.ctx.color_theme.bg);
         if let Some(prepared) = avatar_manager.prepared_image(email, 1, false) {
-            for (x, image_cell) in prepared.cells().iter().enumerate() {
+            let cells = avatar_manager.cells_at(prepared, area.left() + 1, y as u16);
+            for (x, image_cell) in cells.iter().enumerate() {
                 let cell = &mut buf[(area.left() + x as u16 + 1, y as u16)];
                 cell.set_symbol(image_cell.symbol());
                 cell.set_style(image_cell.style());

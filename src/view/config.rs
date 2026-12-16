@@ -36,31 +36,33 @@ use crate::{
 //   3  Graph Style         <- GRAPH_STYLE_INDEX (grayed when Graph Enabled = no; Smooth excluded in Ascii mode)
 //   4  Graph Width         <- GRAPH_WIDTH_INDEX (grayed when Graph Enabled = no)
 //   5  Diff Mode
-//   6  Resolve Mode
-//   7  Rebase Mode
-//   8  Order
-//   9  Branches            <- BRANCHES_INDEX (all / local only, reloads the app)
-//  10  Initial Selection
-//  11  Mouse
-//  12  Select Mode         <- SELECT_MODE_INDEX (grayed when Mouse = Off)
-//  13  Date Format
-//  14  Git Name            <- TEXT_EDIT_START_INDEX
-//  15  Git Email
-//  16  Default Branch
-//  17  GitHub Auth         <- GITHUB_AUTH_INDEX
-//  18  Github Avatars      <- GITHUB_AVATARS_INDEX
-const CONFIG_ITEM_COUNT: usize = 19;
+//   6  Panel Size          <- PANEL_SIZE_INDEX (auto / fixed: is a resize kept for the next launch)
+//   7  Resolve Mode
+//   8  Rebase Mode
+//   9  Order
+//  10  Branches            <- BRANCHES_INDEX (all / local only, reloads the app)
+//  11  Initial Selection
+//  12  Mouse
+//  13  Select Mode         <- SELECT_MODE_INDEX (grayed when Mouse = Off)
+//  14  Date Format
+//  15  Git Name            <- TEXT_EDIT_START_INDEX
+//  16  Git Email
+//  17  Default Branch
+//  18  GitHub Auth         <- GITHUB_AUTH_INDEX
+//  19  Github Avatars      <- GITHUB_AVATARS_INDEX
+const CONFIG_ITEM_COUNT: usize = 20;
 const RENDERER_INDEX: usize = 1;
 const GRAPH_ENABLED_INDEX: usize = 2;
 const GRAPH_STYLE_INDEX: usize = 3;
 const GRAPH_WIDTH_INDEX: usize = 4;
-const BRANCHES_INDEX: usize = 9;
-const MOUSE_INDEX: usize = 11;
-const SELECT_MODE_INDEX: usize = 12;
-const DATE_FORMAT_INDEX: usize = 13;
-const TEXT_EDIT_START_INDEX: usize = 14;
-const GITHUB_AUTH_INDEX: usize = 17;
-const GITHUB_AVATARS_INDEX: usize = 18;
+const PANEL_SIZE_INDEX: usize = 6;
+const BRANCHES_INDEX: usize = 10;
+const MOUSE_INDEX: usize = 12;
+const SELECT_MODE_INDEX: usize = 13;
+const DATE_FORMAT_INDEX: usize = 14;
+const TEXT_EDIT_START_INDEX: usize = 15;
+const GITHUB_AUTH_INDEX: usize = 18;
+const GITHUB_AVATARS_INDEX: usize = 19;
 const CONFIG_ITEM_INDENT: &str = " ";
 
 /// When a change made in this page takes effect. EVERY row has one, decided in
@@ -107,19 +109,20 @@ const ROW_APPLIES: [ApplyWhen; CONFIG_ITEM_COUNT] = [
     ApplyWhen::OnClose,    //  3 Graph Style (rebakes the graph images)
     ApplyWhen::OnClose,    //  4 Graph Width (rebakes the graph images)
     ApplyWhen::OnClose,    //  5 Diff Mode
-    ApplyWhen::OnClose,    //  6 Resolve Mode
-    ApplyWhen::OnClose,    //  7 Rebase Mode
-    ApplyWhen::OnClose,    //  8 Order (reloads the app)
-    ApplyWhen::OnClose,    //  9 Branches (reloads the app)
-    ApplyWhen::NextLaunch, // 10 Initial Select (read once at startup)
-    ApplyWhen::Live,       // 11 Mouse (the page uses it)
-    ApplyWhen::Live,       // 12 Select Mode (tried right on the page)
-    ApplyWhen::OnClose,    // 13 Date Format
-    ApplyWhen::OnClose,    // 14 Git Name
-    ApplyWhen::OnClose,    // 15 Git Email
-    ApplyWhen::OnClose,    // 16 Default Branch
-    ApplyWhen::OnClose,    // 17 GitHub Auth (state handed over when leaving)
-    ApplyWhen::OnClose,    // 18 Github Avatars
+    ApplyWhen::OnClose,    //  6 Panel Size
+    ApplyWhen::OnClose,    //  7 Resolve Mode
+    ApplyWhen::OnClose,    //  8 Rebase Mode
+    ApplyWhen::OnClose,    //  9 Order (reloads the app)
+    ApplyWhen::OnClose,    // 10 Branches (reloads the app)
+    ApplyWhen::NextLaunch, // 11 Initial Select (read once at startup)
+    ApplyWhen::Live,       // 12 Mouse (the page uses it)
+    ApplyWhen::Live,       // 13 Select Mode (tried right on the page)
+    ApplyWhen::OnClose,    // 14 Date Format
+    ApplyWhen::OnClose,    // 15 Git Name
+    ApplyWhen::OnClose,    // 16 Git Email
+    ApplyWhen::OnClose,    // 17 Default Branch
+    ApplyWhen::OnClose,    // 18 GitHub Auth (state handed over when leaving)
+    ApplyWhen::OnClose,    // 19 Github Avatars
 ];
 
 /// The line under a row's description that says when it takes effect.
@@ -208,6 +211,7 @@ impl<'a> ConfigView<'a> {
             graph_style_display(self.core_config.graph_style()),
             graph_width_display(self.core_config.graph_width()),
             diff_mode_display(self.ui_config.common.diff_mode),
+            panel_size_display(self.ui_config.detail.panel_size),
             conflict_view_display(self.ui_config.common.conflict_view),
             rebase_view_display(self.ui_config.common.rebase_view),
             commit_order_display(self.core_config.order()),
@@ -247,6 +251,7 @@ impl<'a> ConfigView<'a> {
             "Graph Style",
             "Graph Width",
             "Diff Mode",
+            "Panel Size",
             "Resolve Mode",
             "Rebase Mode",
             "Order",
@@ -539,9 +544,9 @@ impl<'a> ConfigView<'a> {
 
     fn start_text_edit(&mut self) {
         let current_value = match self.selected {
-            14 => self.core_config.user_name().unwrap_or("").to_string(),
-            15 => self.core_config.user_email().unwrap_or("").to_string(),
-            16 => self.core_config.default_branch().unwrap_or("").to_string(),
+            TEXT_EDIT_START_INDEX => self.core_config.user_name().unwrap_or("").to_string(),
+            16 => self.core_config.user_email().unwrap_or("").to_string(),
+            17 => self.core_config.default_branch().unwrap_or("").to_string(),
             _ => return,
         };
         self.editing_text = true;
@@ -720,9 +725,9 @@ impl<'a> ConfigView<'a> {
             Some(self.editing_value.clone())
         };
         match self.selected {
-            14 => self.core_config.set_user_name(value),
-            15 => self.core_config.set_user_email(value),
-            16 => self.core_config.set_default_branch(value),
+            TEXT_EDIT_START_INDEX => self.core_config.set_user_name(value),
+            16 => self.core_config.set_user_email(value),
+            17 => self.core_config.set_default_branch(value),
             _ => {}
         }
         if let Err(e) = save(&self.core_config, &self.ui_config) {
@@ -799,7 +804,7 @@ impl<'a> ConfigView<'a> {
                 self.graph_preview = None;
             }
             5 => {
-                // Diff Mode (was index 4, now 5 after Graph Render insert)
+                // Diff Mode
                 let prev = match self.ui_config.common.diff_mode {
                     DiffMode::Enhanced => DiffMode::SideBySideEnhanced,
                     DiffMode::Raw => DiffMode::Enhanced,
@@ -808,8 +813,12 @@ impl<'a> ConfigView<'a> {
                 };
                 self.ui_config.common.set_diff_mode(prev);
             }
-            6 => {
-                // Resolve Mode (was index 5, now 6)
+            PANEL_SIZE_INDEX => {
+                let next = self.ui_config.detail.panel_size.toggled();
+                self.ui_config.detail.panel_size = next;
+            }
+            7 => {
+                // Resolve Mode
                 let prev = match self.ui_config.common.conflict_view {
                     ConflictViewMode::ThreePane => ConflictViewMode::Inline,
                     ConflictViewMode::TwoPane => ConflictViewMode::ThreePane,
@@ -817,8 +826,8 @@ impl<'a> ConfigView<'a> {
                 };
                 self.ui_config.common.set_conflict_view(prev);
             }
-            7 => {
-                // Rebase Mode (was index 6, now 7)
+            8 => {
+                // Rebase Mode
                 let prev = match self.ui_config.common.rebase_view {
                     RebaseViewMode::Compact => RebaseViewMode::Split,
                     RebaseViewMode::Inline => RebaseViewMode::Compact,
@@ -826,8 +835,8 @@ impl<'a> ConfigView<'a> {
                 };
                 self.ui_config.common.set_rebase_view(prev);
             }
-            8 => {
-                // Order (was index 7, now 8)
+            9 => {
+                // Order
                 let prev = match self.core_config.order() {
                     crate::CommitOrderType::Chrono => crate::CommitOrderType::Topo,
                     crate::CommitOrderType::Topo => crate::CommitOrderType::Chrono,
@@ -838,7 +847,7 @@ impl<'a> ConfigView<'a> {
                 let local = self.core_config.local_branches_only();
                 self.core_config.set_local_branches_only(!local);
             }
-            10 => {
+            11 => {
                 // Initial Selection
                 let prev = match self.core_config.initial_selection() {
                     InitialSelection::Latest => InitialSelection::Head,
@@ -936,7 +945,7 @@ impl<'a> ConfigView<'a> {
                 self.graph_preview = None;
             }
             5 => {
-                // Diff Mode (was index 4, now 5 after Graph Render insert)
+                // Diff Mode
                 let next = match self.ui_config.common.diff_mode {
                     DiffMode::Enhanced => DiffMode::Raw,
                     DiffMode::Raw => DiffMode::SideBySide,
@@ -945,8 +954,12 @@ impl<'a> ConfigView<'a> {
                 };
                 self.ui_config.common.set_diff_mode(next);
             }
-            6 => {
-                // Resolve Mode (was index 5, now 6)
+            PANEL_SIZE_INDEX => {
+                let next = self.ui_config.detail.panel_size.toggled();
+                self.ui_config.detail.panel_size = next;
+            }
+            7 => {
+                // Resolve Mode
                 let next = match self.ui_config.common.conflict_view {
                     ConflictViewMode::ThreePane => ConflictViewMode::TwoPane,
                     ConflictViewMode::TwoPane => ConflictViewMode::Inline,
@@ -954,8 +967,8 @@ impl<'a> ConfigView<'a> {
                 };
                 self.ui_config.common.set_conflict_view(next);
             }
-            7 => {
-                // Rebase Mode (was index 6, now 7)
+            8 => {
+                // Rebase Mode
                 let next = match self.ui_config.common.rebase_view {
                     RebaseViewMode::Compact => RebaseViewMode::Inline,
                     RebaseViewMode::Inline => RebaseViewMode::Split,
@@ -963,8 +976,8 @@ impl<'a> ConfigView<'a> {
                 };
                 self.ui_config.common.set_rebase_view(next);
             }
-            8 => {
-                // Order (was index 7, now 8)
+            9 => {
+                // Order
                 let next = match self.core_config.order() {
                     crate::CommitOrderType::Chrono => crate::CommitOrderType::Topo,
                     crate::CommitOrderType::Topo => crate::CommitOrderType::Chrono,
@@ -975,7 +988,7 @@ impl<'a> ConfigView<'a> {
                 let local = self.core_config.local_branches_only();
                 self.core_config.set_local_branches_only(!local);
             }
-            10 => {
+            11 => {
                 // Initial Selection
                 let next = match self.core_config.initial_selection() {
                     InitialSelection::Latest => InitialSelection::Head,
@@ -1145,6 +1158,11 @@ impl<'a> ConfigView<'a> {
             (
                 "Diff Mode",
                 diff_mode_display(self.ui_config.common.diff_mode),
+                false,
+            ),
+            (
+                "Panel Size",
+                panel_size_display(self.ui_config.detail.panel_size),
                 false,
             ),
             (
@@ -1413,6 +1431,7 @@ impl<'a> ConfigView<'a> {
             "Controls how commit connection lines are rendered in the graph.\n\nSmooth is only available in Image render mode.".into(),
             "Cell width used by each graph row image.\n\nAuto picks Double when the graph fits that wide in the terminal, and Single otherwise.".into(),
             diff_mode_description(self.ui_config.common.diff_mode),
+            "How long a resize of the panel under the graph lasts (commit details, uncommitted changes).\n\nAuto: the size you set stays until gitoui quits, and every launch starts at the automatic size.\nFixed: the size you leave is saved and comes back at the next launch.\n\nResize with Shift + arrows, Ctrl + h/j/k/l or a drag of a border; = gives back the automatic size.".into(),
             conflict_view_description(self.ui_config.common.conflict_view),
             rebase_view_description(self.ui_config.common.rebase_view),
             "How commits are ordered in the list.\n\nChrono shows commits in date order (newest first). Topo (topological) walks parents before children, branches stay grouped, like `git log --topo-order`.".into(),
@@ -2060,6 +2079,13 @@ fn initial_selection_display(sel: InitialSelection) -> String {
     match sel {
         InitialSelection::Latest => "Latest".to_string(),
         InitialSelection::Head => "HEAD".to_string(),
+    }
+}
+
+fn panel_size_display(size: crate::config::PanelSize) -> String {
+    match size {
+        crate::config::PanelSize::Auto => "Auto".to_string(),
+        crate::config::PanelSize::Fixed => "Fixed".to_string(),
     }
 }
 

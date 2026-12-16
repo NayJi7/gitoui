@@ -26,32 +26,40 @@ pub struct CommitDetailState {
     last_layout: Option<(usize, usize)>,
     avatar_row: Option<u16>,
     pending_avatar_delete_row: Option<u16>,
-    /// First visible row of the diff preview, and its bounds from the last
-    /// render (the preview is drawn only when the panel shows the diff).
-    diff_scroll: usize,
-    diff_max_scroll: usize,
-    diff_height: usize,
+    /// Where the diff preview of the right half is scrolled to.
+    pub preview: PreviewScroll,
 }
 
-impl CommitDetailState {
+/// First visible row of a diff preview, and its bounds from the last render
+/// (the preview is drawn only when the panel shows the diff).
+#[derive(Debug, Default, Clone)]
+pub struct PreviewScroll {
+    scroll: usize,
+    max_scroll: usize,
+    height: usize,
+}
+
+impl PreviewScroll {
     /// Scroll the diff preview by `delta` rows (negative = up).
-    pub fn scroll_diff(&mut self, delta: isize) {
-        self.diff_scroll = self
-            .diff_scroll
+    pub fn scroll_by(&mut self, delta: isize) {
+        self.scroll = self
+            .scroll
             .saturating_add_signed(delta)
-            .min(self.diff_max_scroll);
+            .min(self.max_scroll);
     }
 
     /// Rows of the diff preview, for page and half-page scrolling.
-    pub fn diff_height(&self) -> usize {
-        self.diff_height.max(1)
+    pub fn height(&self) -> usize {
+        self.height.max(1)
     }
 
     /// Back to the top of the diff preview (another file or commit).
-    pub fn reset_diff_scroll(&mut self) {
-        self.diff_scroll = 0;
+    pub fn reset(&mut self) {
+        self.scroll = 0;
     }
+}
 
+impl CommitDetailState {
     pub fn drain_pending_avatar_delete(&mut self) -> Option<u16> {
         self.pending_avatar_delete_row.take()
     }
@@ -383,7 +391,7 @@ use crate::text_fit::{wrap_line, VALUE_PADDING};
 
 /// Narrowest left half next to a diff, so a short commit does not squeeze
 /// its labels and values against the border.
-const MIN_LEFT_WIDTH_BESIDE_DIFF: u16 = 50;
+pub(crate) const MIN_LEFT_WIDTH_BESIDE_DIFF: u16 = 50;
 
 impl CommitDetail<'_> {
     /// The left half (commit details) and the right half (diff or git
@@ -491,7 +499,8 @@ impl CommitDetail<'_> {
             self.ctx.color_theme.bg,
         );
         if let Some(prepared) = avatar_manager.prepared_image(&self.commit.author_email, 1, false) {
-            for (x, image_cell) in prepared.cells().iter().enumerate() {
+            let cells = avatar_manager.cells_at(prepared, area.left() + 1, area.top());
+            for (x, image_cell) in cells.iter().enumerate() {
                 let cell = &mut buf[(area.left() + x as u16 + 1, area.top())];
                 cell.set_symbol(image_cell.symbol());
                 cell.set_style(image_cell.style());
@@ -502,74 +511,17 @@ impl CommitDetail<'_> {
         false
     }
 
-    /// Right half: the diff of the selected file, under the same kind of
-    /// centered title as the git actions.
+    /// Right half: the diff of the selected file.
     fn render_diff_panel(&self, area: Rect, buf: &mut Buffer, state: &mut CommitDetailState) {
-        let Some(preview) = &self.diff_preview else {
-            return;
-        };
-        let theme = &self.ctx.color_theme;
-        let block = Block::default()
-            .borders(Borders::TOP | Borders::LEFT)
-            .style(Style::default().fg(theme.divider_fg));
-        let inner = block.inner(area);
-        block.render(area, buf);
-
-        let [title_area, underline_area, _spacer_area, body_area] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Min(0),
-        ])
-        .areas(inner);
-
-        // "Diff · <file name>", the name cut with an ellipsis when narrow.
-        let name = preview.path.rsplit('/').next().unwrap_or(preview.path);
-        let title = crate::text_fit::ellipsize_end(
-            &format!("Diff · {name}"),
-            title_area.width.saturating_sub(2) as usize,
-        );
-        let title_len = crate::text_fit::width(&title) as u16;
-        let title_left = title_area.width.saturating_sub(title_len) / 2;
-        Paragraph::new(Line::from(vec![
-            Span::raw(" ".repeat(title_left as usize)),
-            Span::styled(
-                title,
-                Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
-            ),
-        ]))
-        .render(title_area, buf);
-        let underline_len = (title_len as usize).saturating_sub(4).max(3);
-        let underline_left = underline_area.width.saturating_sub(underline_len as u16) / 2;
-        Paragraph::new(Line::from(vec![
-            Span::raw(" ".repeat(underline_left as usize)),
-            Span::styled(
-                "─".repeat(underline_len),
-                Style::default().fg(theme.divider_fg),
-            ),
-        ]))
-        .render(underline_area, buf);
-
-        let body = Block::default()
-            .padding(Padding::new(1, 0, 0, 0))
-            .inner(body_area);
-        let lines = match preview.diff {
-            Ok([]) => vec![Line::styled(
-                "No changes to show",
-                Style::default().fg(theme.detail_label_fg),
-            )],
-            Ok(rows) => rows.to_vec(),
-            Err(why) => vec![Line::styled(
-                why.to_string(),
-                Style::default().fg(theme.detail_label_fg),
-            )],
-        };
-        state.diff_height = body.height as usize;
-        state.diff_max_scroll = lines.len().saturating_sub(body.height as usize);
-        state.diff_scroll = state.diff_scroll.min(state.diff_max_scroll);
-        Paragraph::new(lines)
-            .scroll((state.diff_scroll.min(u16::MAX as usize) as u16, 0))
-            .render(body, buf);
+        if let Some(preview) = &self.diff_preview {
+            render_diff_preview(
+                area,
+                buf,
+                preview,
+                &self.ctx.color_theme,
+                &mut state.preview,
+            );
+        }
     }
 
     fn render_action_bar(&self, area: Rect, buf: &mut Buffer, state: &CommitDetailState) {
@@ -1051,6 +1003,79 @@ fn has_refs(refs: &[Ref]) -> bool {
             Ref::Branch { .. } | Ref::RemoteBranch { .. } | Ref::Tag { .. }
         )
     })
+}
+
+/// The right half of a panel showing the diff of the selected file (commit
+/// details, uncommitted changes), under the same kind of centered title as the
+/// git actions.
+pub fn render_diff_preview(
+    area: Rect,
+    buf: &mut Buffer,
+    preview: &DiffPreview<'_>,
+    theme: &crate::color::ColorTheme,
+    scroll: &mut PreviewScroll,
+) {
+    let block = Block::default()
+        .borders(Borders::TOP | Borders::LEFT)
+        .style(Style::default().fg(theme.divider_fg));
+    let inner = block.inner(area);
+    block.render(area, buf);
+
+    let [title_area, underline_area, _spacer_area, body_area] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(0),
+    ])
+    .areas(inner);
+
+    // "Diff · <file name>", the name cut with an ellipsis when narrow.
+    let name = preview.path.rsplit('/').next().unwrap_or(preview.path);
+    let title = crate::text_fit::ellipsize_end(
+        &format!("Diff · {name}"),
+        title_area.width.saturating_sub(2) as usize,
+    );
+    let title_len = crate::text_fit::width(&title) as u16;
+    let title_left = title_area.width.saturating_sub(title_len) / 2;
+    Paragraph::new(Line::from(vec![
+        Span::raw(" ".repeat(title_left as usize)),
+        Span::styled(
+            title,
+            Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
+        ),
+    ]))
+    .render(title_area, buf);
+    let underline_len = (title_len as usize).saturating_sub(4).max(3);
+    let underline_left = underline_area.width.saturating_sub(underline_len as u16) / 2;
+    Paragraph::new(Line::from(vec![
+        Span::raw(" ".repeat(underline_left as usize)),
+        Span::styled(
+            "─".repeat(underline_len),
+            Style::default().fg(theme.divider_fg),
+        ),
+    ]))
+    .render(underline_area, buf);
+
+    let body = Block::default()
+        .padding(Padding::new(1, 0, 0, 0))
+        .inner(body_area);
+    let lines = match preview.diff {
+        Ok([]) => vec![Line::styled(
+            "No changes to show",
+            Style::default().fg(theme.detail_label_fg),
+        )],
+        Ok(rows) => rows.to_vec(),
+        Err(why) => vec![Line::styled(
+            why.to_string(),
+            Style::default().fg(theme.detail_label_fg),
+        )],
+    };
+    scroll.height = body.height as usize;
+    scroll.max_scroll = lines.len().saturating_sub(body.height as usize);
+    scroll.scroll = scroll.scroll.min(scroll.max_scroll);
+    Paragraph::new(lines)
+        .scroll((scroll.scroll.min(u16::MAX as usize) as u16, 0))
+        .render(body, buf);
 }
 
 #[cfg(test)]

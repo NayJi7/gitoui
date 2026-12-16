@@ -8,7 +8,7 @@ use ratatui::{
     widgets::{Block, Borders, Padding, Paragraph, StatefulWidget, Widget},
 };
 
-use crate::{app::AppContext, git::status::StatusType};
+use crate::{app::AppContext, git::status::StatusType, widget::commit_detail::DiffPreview};
 
 #[derive(Debug, Clone)]
 pub struct UncommittedFile {
@@ -49,6 +49,8 @@ pub struct UncommittedState {
     pub offset: usize,
     pub height: usize,
     pub hovered_action: Option<usize>,
+    /// Where the diff preview of the right half is scrolled to.
+    pub preview: crate::widget::commit_detail::PreviewScroll,
 }
 
 #[allow(dead_code)]
@@ -135,88 +137,6 @@ impl UncommittedState {
         }
     }
 
-    pub fn switch_section_forward(
-        &mut self,
-        staged_len: usize,
-        unstaged_len: usize,
-        untracked_len: usize,
-    ) {
-        // Cycle: Staged -> Unstaged -> Untracked -> Staged, skipping empty
-        let (next_section, _) = match self.section {
-            UncommittedSection::Staged => {
-                if unstaged_len > 0 {
-                    (UncommittedSection::Unstaged, unstaged_len)
-                } else if untracked_len > 0 {
-                    (UncommittedSection::Untracked, untracked_len)
-                } else {
-                    (UncommittedSection::Staged, staged_len)
-                }
-            }
-            UncommittedSection::Unstaged => {
-                if untracked_len > 0 {
-                    (UncommittedSection::Untracked, untracked_len)
-                } else if staged_len > 0 {
-                    (UncommittedSection::Staged, staged_len)
-                } else {
-                    (UncommittedSection::Unstaged, unstaged_len)
-                }
-            }
-            UncommittedSection::Untracked => {
-                if staged_len > 0 {
-                    (UncommittedSection::Staged, staged_len)
-                } else if unstaged_len > 0 {
-                    (UncommittedSection::Unstaged, unstaged_len)
-                } else {
-                    (UncommittedSection::Untracked, untracked_len)
-                }
-            }
-        };
-        self.section = next_section;
-        self.selected = 0;
-        self.offset = 0;
-    }
-
-    pub fn switch_section_backward(
-        &mut self,
-        staged_len: usize,
-        unstaged_len: usize,
-        untracked_len: usize,
-    ) {
-        // Cycle: Staged -> Untracked -> Unstaged -> Staged, skipping empty
-        let (next_section, _) = match self.section {
-            UncommittedSection::Staged => {
-                if untracked_len > 0 {
-                    (UncommittedSection::Untracked, untracked_len)
-                } else if unstaged_len > 0 {
-                    (UncommittedSection::Unstaged, unstaged_len)
-                } else {
-                    (UncommittedSection::Staged, staged_len)
-                }
-            }
-            UncommittedSection::Unstaged => {
-                if staged_len > 0 {
-                    (UncommittedSection::Staged, staged_len)
-                } else if untracked_len > 0 {
-                    (UncommittedSection::Untracked, untracked_len)
-                } else {
-                    (UncommittedSection::Unstaged, unstaged_len)
-                }
-            }
-            UncommittedSection::Untracked => {
-                if unstaged_len > 0 {
-                    (UncommittedSection::Unstaged, unstaged_len)
-                } else if staged_len > 0 {
-                    (UncommittedSection::Staged, staged_len)
-                } else {
-                    (UncommittedSection::Untracked, untracked_len)
-                }
-            }
-        };
-        self.section = next_section;
-        self.selected = 0;
-        self.offset = 0;
-    }
-
     pub fn selected_file<'a>(
         &self,
         unstaged: &'a [UncommittedFile],
@@ -278,6 +198,11 @@ pub struct UncommittedWidget<'a> {
     staged: &'a [UncommittedFile],
     untracked: &'a [UncommittedFile],
     ctx: Rc<AppContext>,
+    /// When set, the right half shows this diff instead of the git actions.
+    diff_preview: Option<DiffPreview<'a>>,
+    /// The right half shows a diff: the file list only takes the width its
+    /// contents need, and the diff gets the rest.
+    diff_layout: bool,
 }
 
 impl<'a> UncommittedWidget<'a> {
@@ -292,7 +217,60 @@ impl<'a> UncommittedWidget<'a> {
             staged,
             untracked,
             ctx,
+            diff_preview: None,
+            diff_layout: false,
         }
+    }
+
+    /// Show the diff of the selected file in the right half.
+    pub fn with_diff_preview(mut self, preview: Option<DiffPreview<'a>>) -> Self {
+        self.diff_layout |= preview.is_some();
+        self.diff_preview = preview;
+        self
+    }
+
+    /// Lay the panel out for a diff in the right half, even without one to
+    /// show yet (the mouse maths of the view use it).
+    pub fn with_diff_layout(mut self, diff_layout: bool) -> Self {
+        self.diff_layout = diff_layout;
+        self
+    }
+
+    /// The file list and the right half (diff or git actions) of the panel
+    /// drawn in `area`, like the commit details: once the user moved the
+    /// border between them it stays where they put it. Otherwise, beside the
+    /// git actions the split is 60/40, and beside a diff the file list takes
+    /// the width its contents need, at most those 60%, and the diff gets the
+    /// rest.
+    pub fn columns(&self, area: Rect) -> [Rect; 2] {
+        use crate::view::panel_layout;
+        let sixty = panel_layout::sixty_percent(area.width);
+        let resized = self.ctx.panel_left_width_permille().is_some()
+            && panel_layout::left_width_bounds(area.width).is_some();
+        let left = if resized {
+            self.ctx.panel_left_width(area.width, sixty)
+        } else if !self.diff_layout {
+            sixty
+        } else {
+            // The labels, the paddings around the values, and the widest row.
+            let needed = 12 + 3 + 3 + self.natural_value_width();
+            (needed.min(u16::MAX as usize) as u16)
+                .max(crate::widget::commit_detail::MIN_LEFT_WIDTH_BESIDE_DIFF)
+                .min((area.width as u32 * 60 / 100) as u16)
+        };
+        panel_layout::columns(area, left)
+    }
+
+    /// Width the file rows need to show every path in full.
+    fn natural_value_width(&self) -> usize {
+        let files = self
+            .staged
+            .iter()
+            .chain(self.unstaged)
+            .chain(self.untracked)
+            .map(|f| self.file_line(f, Style::default(), usize::MAX / 2).width());
+        let empty = ["(no unstaged changes)"].map(crate::text_fit::width);
+        files.chain(empty).max().unwrap_or(0)
     }
 }
 
@@ -315,21 +293,23 @@ pub fn banner_rows(files_width: u16, conflict_count: usize) -> usize {
     crate::text_fit::wrap_plain(&banner_text(conflict_count), files_width as usize).len()
 }
 
-/// The file list and the git actions of the panel drawn in `area`: 60/40,
-/// or where the user moved the border between them.
-pub fn columns(area: Rect, ctx: &AppContext) -> [Rect; 2] {
-    let auto = crate::view::panel_layout::sixty_percent(area.width);
-    crate::view::panel_layout::columns(area, ctx.panel_left_width(area.width, auto))
-}
-
 impl<'a> StatefulWidget for UncommittedWidget<'a> {
     type State = UncommittedState;
 
     fn render(self, area: Rect, buf: &mut Buffer, state: &mut Self::State) {
-        let [files_area, action_bar_area] = columns(area, &self.ctx);
+        let [files_area, action_bar_area] = self.columns(area);
 
         self.render_files(files_area, buf, state);
-        self.render_action_bar(action_bar_area, buf, state);
+        match &self.diff_preview {
+            Some(preview) => crate::widget::commit_detail::render_diff_preview(
+                action_bar_area,
+                buf,
+                preview,
+                &self.ctx.color_theme,
+                &mut state.preview,
+            ),
+            None => self.render_action_bar(action_bar_area, buf, state),
+        }
     }
 }
 

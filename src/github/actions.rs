@@ -208,10 +208,27 @@ fn one() -> u64 {
     1
 }
 
-#[derive(Deserialize)]
-struct ApiActor {
+/// A GitHub account as the API sends it: its avatar URL is kept for the
+/// avatars (see `avatar::remember_avatar_url`), the rest only needs the login.
+#[derive(Deserialize, Clone)]
+struct RawUser {
     #[serde(default)]
     login: String,
+    #[serde(default)]
+    avatar_url: String,
+}
+
+#[derive(Deserialize)]
+#[serde(from = "RawUser")]
+struct ApiActor {
+    login: String,
+}
+
+impl From<RawUser> for ApiActor {
+    fn from(raw: RawUser) -> Self {
+        crate::avatar::remember_avatar_url(&raw.login, &raw.avatar_url);
+        Self { login: raw.login }
+    }
 }
 
 #[derive(Deserialize)]

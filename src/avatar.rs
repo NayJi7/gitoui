@@ -17,11 +17,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     event::{AppEvent, Sender},
-    protocol::{ImageProtocol, PreparedImage},
+    protocol::{ImageProtocol, PreparedImage, PreparedImageCell},
 };
-
-#[cfg(test)]
-use crate::protocol::PreparedImageCell;
 
 /// Max concurrent HTTP avatar fetches.  Keeps the thread count bounded and
 /// avoids saturating the connection pool or triggering GitHub rate limits.
@@ -44,6 +41,9 @@ pub struct AvatarManager {
     github_repos: Vec<String>,
     github_token: Option<String>,
     github_avatars: bool,
+    /// The image ids of the avatars placed on screen, one per screen cell
+    /// (see `cells_at`), with that cell, so a clean-up evicts them all.
+    placed_ids: Arc<Mutex<FxHashMap<u32, (u16, u16)>>>,
     fetch_state: Arc<Mutex<FetchState>>,
     active_fetches: Arc<AtomicUsize>,
     http_client: Arc<reqwest::blocking::Client>,
@@ -62,6 +62,7 @@ impl Clone for AvatarManager {
             github_repos: self.github_repos.clone(),
             github_token: self.github_token.clone(),
             github_avatars: self.github_avatars,
+            placed_ids: self.placed_ids.clone(),
             fetch_state: self.fetch_state.clone(),
             active_fetches: self.active_fetches.clone(),
             http_client: self.http_client.clone(),
@@ -101,6 +102,7 @@ impl AvatarManager {
             github_repos,
             github_token,
             github_avatars: true,
+            placed_ids: Arc::new(Mutex::new(FxHashMap::default())),
             fetch_state: Arc::new(Mutex::new(FetchState {
                 in_flight: FxHashSet::default(),
                 missing: FxHashSet::default(),
@@ -125,6 +127,7 @@ impl AvatarManager {
             self.prepared_image_map.clear();
             self.pending_uploads.clear();
             self.image_ids.clear();
+            self.placed_ids.lock().unwrap().clear();
         }
     }
 
@@ -251,6 +254,7 @@ impl AvatarManager {
     pub fn clear_prepared_images(&mut self) {
         self.pending_uploads.clear();
         self.image_ids.clear();
+        self.placed_ids.lock().unwrap().clear();
         // Allow previously-failed lookups to be retried on the next upload cycle.
         self.fetch_state.lock().unwrap().missing.clear();
     }
@@ -261,8 +265,61 @@ impl AvatarManager {
 
     pub fn image_ids_sorted(&self) -> Vec<u32> {
         let mut ids = self.image_ids.iter().copied().collect::<Vec<u32>>();
+        ids.extend(self.placed_ids.lock().unwrap().keys().copied());
         ids.sort();
+        ids.dedup();
         ids
+    }
+
+    /// Removes the avatars placed at the screen cells `cells` (see
+    /// `cells_at`): a view that no longer draws one there says so, or its
+    /// placement would stay on top of whatever the cell shows now.
+    pub fn evict_at(&self, cells: &[(u16, u16)]) {
+        if cells.is_empty() {
+            return;
+        }
+        let mut placed = self.placed_ids.lock().unwrap();
+        let ids: Vec<u32> = placed
+            .iter()
+            .filter(|(_, pos)| cells.contains(pos))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in &ids {
+            placed.remove(id);
+        }
+        drop(placed);
+        let _ = self.image_protocol.delete_images(&ids);
+    }
+
+    /// The cells of `prepared` to write at screen cell (`x`, `y`).
+    ///
+    /// With Kitty, each cell sends the whole image (`a=T`) under its image
+    /// id, and sending an image again under an id deletes every placement
+    /// of that id: the same avatar on several rows (one author, many
+    /// commits) only stayed on the last row drawn. So each screen cell gets
+    /// an id of its own, derived from the image's and the position. The
+    /// other protocols place the image where its bytes are written, and get
+    /// the cells as they are.
+    pub fn cells_at(&self, prepared: &PreparedImage, x: u16, y: u16) -> Vec<PreparedImageCell> {
+        let mut cells = prepared.cells().to_vec();
+        let Some(base) = prepared.image_id() else {
+            return cells;
+        };
+        let id = placed_image_id(base, x, y);
+        let (from, to) = (format!(",i={base},"), format!(",i={id},"));
+        let Some(first) = cells.first_mut() else {
+            return cells;
+        };
+        if !first.symbol().contains(&from) {
+            return cells;
+        }
+        *first = PreparedImageCell::new(
+            first.symbol().replacen(&from, &to, 1),
+            first.style(),
+            first.skip(),
+        );
+        self.placed_ids.lock().unwrap().insert(id, (x, y));
+        cells
     }
 
     // ─── Login-keyed API ────────────────────────────────────────
@@ -363,13 +420,10 @@ impl AvatarManager {
         let active_fetches = self.active_fetches.clone();
         let event_sender = self.event_sender.clone();
         let client = self.http_client.clone();
-        // GitHub redirects `github.com/{login}.png` to the canonical
-        // CDN. `?size=128` asks for a small image to keep the fetch
+        // The URL the API gave with the login, else `github.com/{login}.png`
+        // (a redirect to the canonical CDN). A small size keeps the fetch
         // bounded.
-        let url = format!(
-            "https://github.com/{}.png?size=128",
-            trimmed.replace(' ', "")
-        );
+        let url = login_avatar_url(trimmed);
         crate::panic_guard::spawn_protected("avatar-fetch-login", move || {
             let mut found_avatar = false;
             if let Ok(resp) = client.get(&url).header("User-Agent", "gitoui").send() {
@@ -469,6 +523,53 @@ impl AvatarManager {
             }
         });
     }
+}
+
+/// The avatar URL GitHub gave with each login seen in its API responses,
+/// lowercase login first. `github.com/{login}.png` does not serve every
+/// account: bots (`dependabot[bot]`, `Copilot`) get a 404 there.
+fn known_avatar_urls() -> &'static Mutex<FxHashMap<String, String>> {
+    static URLS: std::sync::OnceLock<Mutex<FxHashMap<String, String>>> = std::sync::OnceLock::new();
+    URLS.get_or_init(Default::default)
+}
+
+/// Keeps the avatar URL the GitHub API gave for `login`.
+pub fn remember_avatar_url(login: &str, url: &str) {
+    let (login, url) = (login.trim(), url.trim());
+    if login.is_empty() || !url.starts_with("https://") {
+        return;
+    }
+    known_avatar_urls()
+        .lock()
+        .unwrap()
+        .insert(login.to_lowercase(), url.to_string());
+}
+
+/// Where to download the avatar of `login`: the URL the API gave for it,
+/// or else `github.com/{login}.png`. Both asked for a small image.
+fn login_avatar_url(login: &str) -> String {
+    let known = known_avatar_urls()
+        .lock()
+        .unwrap()
+        .get(&login.trim().to_lowercase())
+        .cloned();
+    match known {
+        Some(url) if url.contains('?') => format!("{url}&s=128"),
+        Some(url) => format!("{url}?s=128"),
+        None => format!(
+            "https://github.com/{}.png?size=128",
+            login.trim().replace(' ', "")
+        ),
+    }
+}
+
+/// The image id of an avatar placed at screen cell (`x`, `y`): never 0, the
+/// id Kitty reserves for images without one.
+fn placed_image_id(base: u32, x: u16, y: u16) -> u32 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = rustc_hash::FxHasher::default();
+    (base, x, y).hash(&mut hasher);
+    (hasher.finish() as u32).max(1)
 }
 
 fn finish_avatar_fetch(fetch_state: &Arc<Mutex<FetchState>>, email_key: &str, found_avatar: bool) {
@@ -851,6 +952,52 @@ mod tests {
         );
 
         assert!(manager.is_enabled());
+    }
+
+    #[test]
+    fn each_screen_cell_places_the_avatar_under_an_id_of_its_own() {
+        let png = fallback_avatar_png("someone@example.com");
+        let manager = AvatarManager::new(ImageProtocol::Kitty, Vec::new(), None, None);
+        let prepared = ImageProtocol::Kitty.prepare_image(&png, 2, 7);
+        let first = manager.cells_at(&prepared, 3, 10);
+        let second = manager.cells_at(&prepared, 3, 11);
+        // Not the shared id: sending it again would delete the other rows.
+        assert!(!first[0].symbol().contains(",i=7,"));
+        assert_ne!(first[0].symbol(), second[0].symbol());
+        assert_eq!(
+            first[0].symbol(),
+            manager.cells_at(&prepared, 3, 10)[0].symbol()
+        );
+        // A clean-up deletes them, and a cell no longer drawn on loses its own.
+        assert_eq!(manager.image_ids_sorted().len(), 2);
+        manager.evict_at(&[(3, 11)]);
+        assert_eq!(manager.image_ids_sorted().len(), 1);
+
+        // The other protocols draw where the bytes are written: unchanged.
+        let prepared = ImageProtocol::Iterm2.prepare_image(&png, 2, 7);
+        let cells = manager.cells_at(&prepared, 3, 10);
+        assert_eq!(cells[0].symbol(), prepared.cells()[0].symbol());
+    }
+
+    #[test]
+    fn a_login_avatar_comes_from_the_url_the_api_gave() {
+        // Bots have no `github.com/{login}.png`: the API's URL is used.
+        remember_avatar_url(
+            "Dependabot-Test[bot]",
+            "https://avatars.githubusercontent.com/in/29110?v=4",
+        );
+        assert_eq!(
+            login_avatar_url("dependabot-test[bot]"),
+            "https://avatars.githubusercontent.com/in/29110?v=4&s=128"
+        );
+        // A login never seen in a response: the usual address.
+        assert_eq!(
+            login_avatar_url("someone-unseen"),
+            "https://github.com/someone-unseen.png?size=128"
+        );
+        // Only https URLs are kept.
+        remember_avatar_url("other-test", "http://example.com/a.png");
+        assert!(login_avatar_url("other-test").starts_with("https://github.com/"));
     }
 
     #[test]

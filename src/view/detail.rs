@@ -15,9 +15,12 @@ use crate::{
     event::{AppEvent, DialogKind, Sender, UserEvent, UserEventWithCount},
     git::diff::DiffEntry,
     git::{Commit, CommitHash, CommitType, FileChange, Ref, Repository},
-    view::{diff::DiffView, ListRefreshViewContext, RefreshViewContext},
+    view::{
+        diff_preview::{PreviewCache, PreviewDiff},
+        ListRefreshViewContext, RefreshViewContext,
+    },
     widget::{
-        commit_detail::{CommitDetail, CommitDetailState, DiffPreview},
+        commit_detail::{CommitDetail, CommitDetailState},
         commit_list::{CommitList, CommitListState},
     },
 };
@@ -105,18 +108,6 @@ pub(crate) fn render_pr_origin_note(
     );
 }
 
-/// The diff preview of one file: drawn by the diff page itself, so it looks
-/// the same, its rows kept for the width and diff mode they were built for.
-#[derive(Debug)]
-enum PreviewDiff<'a> {
-    Diff {
-        page: Box<DiffView<'a>>,
-        rows: Option<(u16, crate::config::DiffMode, Vec<Line<'static>>)>,
-    },
-    /// No diff to show, and why.
-    Missing(String),
-}
-
 #[derive(Debug)]
 pub struct DetailView<'a> {
     commit_list_state: Option<CommitListState<'a>>,
@@ -138,12 +129,9 @@ pub struct DetailView<'a> {
     list_area: Option<Rect>,
     detail_area: Option<Rect>,
 
-    /// Diffs loaded for the preview of the right half, by file path, all of
-    /// the commit `preview_hash`: going back to a file does not run git again.
-    preview_cache: rustc_hash::FxHashMap<String, PreviewDiff<'a>>,
-    preview_hash: String,
-    /// The (commit, file) previewed last: another one starts at the top.
-    preview_shown: Option<(String, String)>,
+    /// Diffs loaded for the preview of the right half, of the commit shown:
+    /// going back to a file does not run git again.
+    preview_cache: PreviewCache<'a>,
     /// The mouse is over the right half: the wheel scrolls the preview.
     mouse_on_side: bool,
 }
@@ -174,8 +162,6 @@ impl<'a> DetailView<'a> {
             list_area: None,
             detail_area: None,
             preview_cache: Default::default(),
-            preview_hash: String::new(),
-            preview_shown: None,
             mouse_on_side: false,
         }
     }
@@ -231,7 +217,7 @@ impl<'a> DetailView<'a> {
         // While the right half shows the diff, the page keys scroll it, and
         // so does the wheel when the mouse is over it.
         if self.ctx.detail_panel() == DetailPanel::Diff {
-            let page = self.commit_detail_state.diff_height() as isize;
+            let page = self.commit_detail_state.preview.height() as isize;
             let rows = match event {
                 UserEvent::PageDown => Some(page),
                 UserEvent::PageUp => Some(-page),
@@ -244,7 +230,8 @@ impl<'a> DetailView<'a> {
             if let Some(rows) = rows {
                 let times = count.clamp(1, isize::MAX as usize) as isize;
                 self.commit_detail_state
-                    .scroll_diff(rows.saturating_mul(times));
+                    .preview
+                    .scroll_by(rows.saturating_mul(times));
                 return;
             }
         }
@@ -498,32 +485,17 @@ impl<'a> DetailView<'a> {
             .width
             .saturating_sub(2);
         let mode = self.ctx.diff_mode();
-        if let Some(PreviewDiff::Diff { page, rows }) = preview_path
+        let is_head_commit = self.is_head_commit();
+        let preview = preview_path
             .as_deref()
-            .and_then(|path| self.preview_cache.get_mut(path))
-        {
-            if rows.as_ref().map(|(w, m, _)| (*w, *m)) != Some((width, mode)) {
-                *rows = Some((width, mode, page.preview_lines(width)));
-            }
-        }
-        let preview = preview_path.as_deref().and_then(|path| {
-            self.preview_cache.get(path).map(|diff| DiffPreview {
-                path,
-                diff: match diff {
-                    PreviewDiff::Diff { rows, .. } => {
-                        Ok(rows.as_ref().map(|(_, _, r)| r.as_slice()).unwrap_or(&[]))
-                    }
-                    PreviewDiff::Missing(why) => Err(why.as_str()),
-                },
-            })
-        });
+            .and_then(|path| self.preview_cache.preview(path, width, mode));
         let commit_detail = CommitDetail::new(
             &self.commit,
             &self.changes,
             &self.refs,
             self.ctx.clone(),
             self.head_branch_name.clone(),
-            self.is_head_commit(),
+            is_head_commit,
         )
         .with_graph_color(graph_color)
         .with_pr_origin(self.pr_origin.as_ref().map(|o| o.number))
@@ -649,6 +621,11 @@ impl<'a> DetailView<'a> {
         let commit_list_state = self.as_mut_list_state();
         commit_list_state.reveal_selection();
         update_commit_list_state(commit_list_state);
+        // Newer than the newest commit: the uncommitted changes.
+        if commit_list_state.is_uncommitted_selected() {
+            self.tx.send(AppEvent::OpenUncommitted);
+            return;
+        }
         let selected = commit_list_state.selected_commit_hash().clone();
         let (commit, changes) = repository.commit_detail(&selected);
         let refs = repository.refs(&selected).into_iter().cloned().collect();
@@ -1041,37 +1018,15 @@ impl<'a> DetailView<'a> {
         }
         let hash = self.commit.commit_hash.as_str().to_string();
         let path = self.highlighted_path()?;
-        if self.preview_hash != hash {
-            self.preview_cache.clear();
-            self.preview_hash = hash.clone();
-        }
-        if !self.preview_cache.contains_key(&path) {
-            let diff = if crate::git::diff::is_binary_extension(&path) {
-                PreviewDiff::Missing("Binary file: no diff to show".to_string())
-            } else {
-                match DiffEntry::load_for_file(&self.ctx.repo_path, &hash, &path) {
-                    Ok(entry) => PreviewDiff::Diff {
-                        page: Box::new(DiffView::new(
-                            None,
-                            vec![entry],
-                            self.ctx.clone(),
-                            self.tx.clone(),
-                            format!("Diff: {path}"),
-                            hash.clone(),
-                            Vec::new(),
-                            self.ctx.repo_path.clone(),
-                        )),
-                        rows: None,
-                    },
-                    Err(_) => PreviewDiff::Missing("No changes to show".to_string()),
-                }
-            };
-            self.preview_cache.insert(path.clone(), diff);
-        }
-        let shown = Some((hash, path.clone()));
-        if self.preview_shown != shown {
-            self.preview_shown = shown;
-            self.commit_detail_state.reset_diff_scroll();
+        let (ctx, tx) = (&self.ctx, &self.tx);
+        let other_file = self.preview_cache.load(&hash, &path, || {
+            match DiffEntry::load_for_file(&ctx.repo_path, &hash, &path) {
+                Ok(entry) => PreviewDiff::of_entry(entry, &path, &hash, ctx, tx),
+                Err(_) => PreviewDiff::Missing("No changes to show".to_string()),
+            }
+        });
+        if other_file {
+            self.commit_detail_state.preview.reset();
         }
         Some(path)
     }

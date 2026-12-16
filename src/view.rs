@@ -9,6 +9,7 @@ pub mod conflict;
 pub(crate) mod detail;
 pub mod dialog;
 mod diff;
+mod diff_preview;
 mod editor_wrap;
 pub mod file_history;
 mod graph_preview;

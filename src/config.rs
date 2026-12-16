@@ -526,6 +526,36 @@ impl DetailPanel {
     }
 }
 
+/// How long a resize of the panel under the graph lasts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum PanelSize {
+    /// A resize lasts until gitoui quits: every launch starts at the
+    /// automatic size, and nothing is written to the config file.
+    #[default]
+    Auto,
+    /// The size the user leaves is saved (`height_permille`,
+    /// `left_width_permille`) and comes back at the next launch.
+    Fixed,
+}
+
+impl PanelSize {
+    /// How the config file spells it.
+    pub fn as_config_str(self) -> &'static str {
+        match self {
+            PanelSize::Auto => "auto",
+            PanelSize::Fixed => "fixed",
+        }
+    }
+
+    pub fn toggled(self) -> Self {
+        match self {
+            PanelSize::Auto => PanelSize::Fixed,
+            PanelSize::Fixed => PanelSize::Auto,
+        }
+    }
+}
+
 /// Layout for the merge-conflict editor opened with `a` on an unmerged file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -675,6 +705,11 @@ pub struct UiDetailConfig {
     #[garde(skip)]
     #[default(DetailPanel::Diff)]
     pub panel: DetailPanel,
+    /// Whether a resize of the panel under the graph is kept for the next
+    /// launch (`fixed`) or lasts until gitoui quits (`auto`).
+    #[garde(skip)]
+    #[default(PanelSize::Auto)]
+    pub panel_size: PanelSize,
     /// Share of the view's height, in thousandths, given to the panel under
     /// the graph (commit detail, uncommitted changes) once it was resized.
     /// Unset: the panel's height follows `height` and the terminal's.
@@ -976,15 +1011,27 @@ fn save_to(path: &Path, core: &CoreConfig, ui: &UiConfig) -> std::result::Result
         ui.detail.panel.as_config_str(),
     );
 
+    set_nested_string(
+        &mut doc,
+        &["ui", "detail", "panel_size"],
+        ui.detail.panel_size.as_config_str(),
+    );
+
+    // With `panel_size = "auto"` a resize only lasts for the session: the
+    // sizes are not kept, and a previously saved one is dropped.
+    let kept = |share: Option<u16>| match ui.detail.panel_size {
+        PanelSize::Fixed => share,
+        PanelSize::Auto => None,
+    };
     set_nested_option_integer(
         &mut doc,
         &["ui", "detail", "height_permille"],
-        ui.detail.height_permille,
+        kept(ui.detail.height_permille),
     );
     set_nested_option_integer(
         &mut doc,
         &["ui", "detail", "left_width_permille"],
-        ui.detail.left_width_permille,
+        kept(ui.detail.left_width_permille),
     );
 
     set_nested_string(
@@ -1612,6 +1659,27 @@ mod tests {
         // A key where a table should be is an error, not a panic.
         std::fs::write(&path, "ui = 3\n").unwrap();
         assert!(save_values_to(&path, &[(&["ui", "detail", "panel"], None)]).is_err());
+    }
+
+    #[test]
+    fn the_panel_sizes_are_only_saved_with_a_fixed_panel_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut ui = UiConfig::default();
+        ui.detail.height_permille = Some(400);
+        ui.detail.left_width_permille = Some(300);
+        // Auto, the default: nothing kept, and a size saved before goes.
+        std::fs::write(&path, "[ui.detail]\nheight_permille = 500\n").unwrap();
+        save_to(&path, &CoreConfig::default(), &ui).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("panel_size = \"auto\""), "{saved}");
+        assert!(!saved.contains("permille"), "{saved}");
+        // Fixed: both kept.
+        ui.detail.panel_size = PanelSize::Fixed;
+        save_to(&path, &CoreConfig::default(), &ui).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("height_permille = 400"), "{saved}");
+        assert!(saved.contains("left_width_permille = 300"), "{saved}");
     }
 
     #[test]

@@ -122,8 +122,9 @@ file_history = ["shift-h"]
 
 # Move a border of the panel under the graph (commit detail, uncommitted
 # changes) one cell that way: up makes the panel taller, right makes its left
-# column wider. `=` gives the panel back its automatic size. The size is kept
-# in the config file. The mouse drags the same borders.
+# column wider. `=` gives the panel back its automatic size. The size lasts
+# until gitoui quits, or is kept in the config file with
+# `[ui.detail] panel_size = "fixed"`. The mouse drags the same borders.
 resize_up = ["shift-up", "ctrl-k"]
 resize_down = ["shift-down", "ctrl-j"]
 resize_left = ["shift-left", "ctrl-h"]

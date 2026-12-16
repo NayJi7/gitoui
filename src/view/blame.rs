@@ -601,7 +601,8 @@ impl<'a> BlameView<'a> {
                     let row_bg = if $is_now_active { sel_bg } else { normal_bg };
                     let prepared = avatar_manager.prepared_image(&bl.author_mail, 1, false);
                     if let Some(p) = prepared {
-                        for (x, c) in p.cells().iter().enumerate() {
+                        let cells = avatar_manager.cells_at(p, avatar_x, y);
+                        for (x, c) in cells.iter().enumerate() {
                             let cell = &mut buf[(avatar_x + x as u16, y)];
                             cell.set_symbol(c.symbol());
                             cell.set_style(c.style().bg(row_bg));
