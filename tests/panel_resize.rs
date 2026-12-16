@@ -1,7 +1,8 @@
 //! The panel under the graph (commit detail, uncommitted changes) resized
 //! from the keyboard and with the mouse, in the real binary run in a
-//! pseudo-terminal: the borders move, stop at their bounds, and the size is
-//! kept in the config file for the next launch.
+//! pseudo-terminal: the borders move and stop at their bounds. With
+//! `panel_size = "fixed"` the size is kept in the config file for the next
+//! launch; with `auto` (the default) it lasts until gitoui quits.
 #![cfg(unix)]
 
 use std::io::{Read, Write};
@@ -50,6 +51,17 @@ fn setup() -> (tempfile::TempDir, PathBuf, PathBuf) {
     (dir, repo, home)
 }
 
+/// `[ui.detail] panel_size = "fixed"`: the size is saved for the next launch.
+fn keep_panel_size(home: &Path) {
+    let dir = home.join("config/gitoui");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("config.toml"),
+        "[ui.detail]\npanel_size = \"fixed\"\n",
+    )
+    .unwrap();
+}
+
 fn config(home: &Path) -> String {
     std::fs::read_to_string(home.join("config/gitoui/config.toml")).unwrap_or_default()
 }
@@ -58,11 +70,18 @@ struct Tui {
     child: Box<dyn Child + Send + Sync>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     parser: Arc<Mutex<vt100::Parser>>,
+    /// Every byte gitoui wrote, for the escapes the screen does not show.
+    raw: Arc<Mutex<Vec<u8>>>,
     cols: u16,
 }
 
 impl Tui {
     fn start(repo: &Path, home: &Path, rows: u16, cols: u16) -> Tui {
+        Self::start_in(repo, home, rows, cols, &[])
+    }
+
+    /// Like `start`, in a terminal that says it is the one `env` names.
+    fn start_in(repo: &Path, home: &Path, rows: u16, cols: u16, env: &[(&str, &str)]) -> Tui {
         let pair = native_pty_system()
             .openpty(PtySize {
                 rows,
@@ -79,6 +98,19 @@ impl Tui {
         cmd.env("XDG_CONFIG_HOME", home.join("config"));
         cmd.env("XDG_CACHE_HOME", home.join("cache"));
         cmd.env("TERM", "xterm-256color");
+        // The terminal the tests run in does not leak in.
+        for key in [
+            "KITTY_WINDOW_ID",
+            "GHOSTTY_RESOURCES_DIR",
+            "TERM_PROGRAM",
+            "TMUX",
+            "VTE_VERSION",
+        ] {
+            cmd.env_remove(key);
+        }
+        for (key, value) in env {
+            cmd.env(key, value);
+        }
         let child = pair.slave.spawn_command(cmd).expect("spawn gitoui");
         drop(pair.slave);
 
@@ -89,8 +121,10 @@ impl Tui {
             std::num::NonZeroU16::new(cols).unwrap(),
             0,
         )));
+        let raw = Arc::new(Mutex::new(Vec::new()));
         {
             let parser = parser.clone();
+            let raw = raw.clone();
             std::thread::spawn(move || {
                 let mut buf = [0u8; 8192];
                 while let Ok(n) = reader.read(&mut buf) {
@@ -98,6 +132,7 @@ impl Tui {
                         break;
                     }
                     parser.lock().unwrap().process(&buf[..n]);
+                    raw.lock().unwrap().extend_from_slice(&buf[..n]);
                 }
             });
         }
@@ -105,6 +140,7 @@ impl Tui {
             child,
             writer,
             parser,
+            raw,
             cols,
         };
         tui.wait_for("the list", |t| t.find("commit number 28").is_some());
@@ -161,6 +197,20 @@ impl Tui {
         self.writer.lock().unwrap().write_all(bytes).unwrap();
     }
 
+    /// The mouse moved to (`x`, `y`), no button down.
+    fn hover(&self, x: u16, y: u16) {
+        self.send(format!("\x1b[<35;{};{}M", x + 1, y + 1).as_bytes());
+    }
+
+    /// The pointer shapes gitoui asked for (OSC 22), in order.
+    fn pointer_shapes(&self) -> Vec<String> {
+        let raw = String::from_utf8_lossy(&self.raw.lock().unwrap()).into_owned();
+        raw.split("\x1b]22;")
+            .skip(1)
+            .map(|rest| rest.split('\x1b').next().unwrap_or("").to_string())
+            .collect()
+    }
+
     fn click(&self, x: u16, y: u16) {
         let (x, y) = (x + 1, y + 1);
         self.send(format!("\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m").as_bytes());
@@ -215,6 +265,7 @@ impl Drop for Tui {
 #[test]
 fn the_keys_resize_the_panel_and_the_size_is_kept() {
     let (_dir, repo, home) = setup();
+    keep_panel_size(&home);
     let t = Tui::start(&repo, &home, 40, 120);
     t.open_detail();
     let (top, middle) = t.borders().unwrap();
@@ -292,6 +343,7 @@ fn a_border_stops_at_its_bound() {
 #[test]
 fn a_drag_moves_the_borders_and_a_ctrl_drag_does_not() {
     let (_dir, repo, home) = setup();
+    keep_panel_size(&home);
     let t = Tui::start(&repo, &home, 40, 120);
     t.open_detail();
     let (top, middle) = t.borders().unwrap();
@@ -325,4 +377,64 @@ fn a_small_terminal_keeps_the_automatic_layout() {
     t.wait_for("the warning", |t| t.find("too small").is_some());
     assert_eq!(t.borders(), before);
     assert!(!config(&home).contains("permille"));
+}
+
+#[test]
+fn by_default_a_resize_lasts_until_gitoui_quits() {
+    let (_dir, repo, home) = setup();
+    let t = Tui::start(&repo, &home, 40, 120);
+    t.open_detail();
+    let (top, middle) = t.borders().unwrap();
+    t.send(SHIFT_UP);
+    t.send(SHIFT_UP);
+    t.wait_for("a taller panel", |t| t.borders() == Some((top - 2, middle)));
+
+    // A change in the work tree reloads the view: the size stays.
+    std::fs::write(repo.join("f1"), "changed\n").unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(t.borders(), Some((top - 2, middle)), "{}", t.dump());
+    assert!(!config(&home).contains("permille"), "{}", config(&home));
+    t.quit();
+
+    // The next launch starts at the automatic size.
+    let t = Tui::start(&repo, &home, 40, 120);
+    t.open_detail();
+    assert_eq!(t.borders(), Some((top, middle)), "{}", t.dump());
+}
+
+#[test]
+fn the_pointer_turns_into_a_resize_arrow_over_a_border() {
+    let (_dir, repo, home) = setup();
+    let t = Tui::start_in(&repo, &home, 40, 120, &[("KITTY_WINDOW_ID", "1")]);
+    t.open_detail();
+    let (top, middle) = t.borders().unwrap();
+    t.hover(30, top);
+    t.wait_for("the row resize arrow", |t| {
+        t.pointer_shapes().last().map(String::as_str) == Some("ns-resize")
+    });
+    t.hover(middle, top + 4);
+    t.wait_for("the column resize arrow", |t| {
+        t.pointer_shapes().last().map(String::as_str) == Some("ew-resize")
+    });
+    t.hover(30, top + 4);
+    t.wait_for("the default pointer", |t| {
+        t.pointer_shapes().last().map(String::as_str) == Some("")
+    });
+    // Only when the shape changes.
+    let sent = t.pointer_shapes().len();
+    t.hover(31, top + 5);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(t.pointer_shapes().len(), sent);
+}
+
+#[test]
+fn a_terminal_without_pointer_shapes_gets_none() {
+    let (_dir, repo, home) = setup();
+    let t = Tui::start_in(&repo, &home, 40, 120, &[("VTE_VERSION", "8000")]);
+    t.open_detail();
+    let (top, middle) = t.borders().unwrap();
+    t.hover(30, top);
+    t.hover(middle, top + 4);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(t.pointer_shapes().is_empty(), "{:?}", t.pointer_shapes());
 }

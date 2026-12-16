@@ -254,9 +254,13 @@ impl AppContext {
         self.live_panel_left_width.set(left_width);
     }
 
-    /// Keeps the sizes of the panel in the config file. Returns a warning
-    /// when they could not be saved.
+    /// Keeps the sizes of the panel in the config file, with
+    /// `panel_size = "fixed"` only. Returns a warning when they could not be
+    /// saved.
     pub fn save_panel_sizes(&self) -> Option<crate::event::AppEvent> {
+        if self.ui_config.detail.panel_size == crate::config::PanelSize::Auto {
+            return None;
+        }
         let value = |share: Option<u16>| share.map(|s| toml::Value::Integer(s.into()));
         crate::config::save_values(&[
             (
@@ -463,6 +467,8 @@ pub struct App<'a> {
     /// The border of the panel under the graph the left button is dragging,
     /// and whether it moved (then the size is saved when the button comes up).
     panel_drag: Option<(crate::view::panel_layout::PanelBorder, bool)>,
+    /// The mouse pointer last set (a resize arrow over a panel border).
+    pointer_shape: crate::pointer::Shape,
     /// The panel a smart selection is kept to, found when the button went down.
     selection_bounds: Option<crate::selection::Bounds>,
     /// The last frame drawn: the selected text is read from it.
@@ -790,6 +796,7 @@ impl<'a> App<'a> {
             text_selection: None,
             mouse_press: None,
             panel_drag: None,
+            pointer_shape: crate::pointer::Shape::Default,
             selection_bounds: None,
             last_frame: None,
             shell,
@@ -7481,7 +7488,33 @@ impl<'a> App<'a> {
             },
             _ => false,
         };
+        self.update_pointer(mouse.column, mouse.row);
         Ok(needs_draw)
+    }
+
+    /// A resize arrow while the mouse is over a border of the panel under the
+    /// graph, or drags one; the default pointer elsewhere. Only written when
+    /// the shape changes.
+    fn update_pointer(&mut self, col: u16, row: u16) {
+        use crate::pointer::Shape;
+        use crate::view::panel_layout::PanelBorder;
+        let border = match self.panel_drag {
+            Some((border, _)) => Some(border),
+            None if self.dir_input.active => None,
+            None => self
+                .view
+                .panel_geometry()
+                .and_then(|g| g.border_at(col, row)),
+        };
+        let shape = match border {
+            Some(PanelBorder::Top) => Shape::RowResize,
+            Some(PanelBorder::Middle) => Shape::ColResize,
+            None => Shape::Default,
+        };
+        if shape != self.pointer_shape {
+            self.pointer_shape = shape;
+            crate::pointer::set(shape);
+        }
     }
 
     /// Moves a border of the panel under the graph `count` cells, or gives

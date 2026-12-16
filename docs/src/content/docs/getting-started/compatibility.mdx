@@ -94,6 +94,10 @@ Switch to `Ctrl+...` for your custom bindings, see
   own selection (copy it with your terminal's copy shortcut). Inside a program
   running in the integrated terminal that asks for the mouse (vim, htop…), the
   program gets the mouse.
+- **Resize pointer**: over the borders of the panel under the graph, the mouse
+  pointer turns into a resize arrow in Kitty (0.31 and later), Ghostty and foot,
+  which take the pointer shapes request (OSC 22). Other terminals, and tmux,
+  keep their usual pointer: gitoui does not send it to them.
 - **Clipboard**, system clipboard via the
   [`arboard`](https://crates.io/crates/arboard) crate. On Wayland, `wl-copy`
   is **not** required, `arboard`'s `wayland-data-control` feature talks the

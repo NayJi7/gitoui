@@ -303,17 +303,23 @@
               "description": "Right half of the commit detail: the diff of the selected file, or the git actions. Tab switches and saves the choice here.",
               "default": "diff"
             },
+            "panel_size": {
+              "type": "string",
+              "enum": ["auto", "fixed"],
+              "description": "How long a resize of the panel under the graph (commit detail, uncommitted changes) lasts. auto: until gitoui quits, every launch starts at the automatic size and nothing is written. fixed: the size is saved in height_permille and left_width_permille and comes back at the next launch.",
+              "default": "auto"
+            },
             "height_permille": {
               "type": "integer",
               "minimum": 1,
               "maximum": 1000,
-              "description": "Share of the view, in thousandths, the panel under the graph (commit detail, uncommitted changes) takes. Written when the panel is resized (Shift+Up/Down, Ctrl+K/J, or a drag of its top border); `=` removes it. Unset: the panel's height follows `height` and the terminal's."
+              "description": "Share of the view, in thousandths, the panel under the graph (commit detail, uncommitted changes) takes. Only read and written with panel_size = \"fixed\". Written when the panel is resized (Shift+Up/Down, Ctrl+K/J, or a drag of its top border); `=` removes it. Unset: the panel's height follows `height` and the terminal's."
             },
             "left_width_permille": {
               "type": "integer",
               "minimum": 1,
               "maximum": 1000,
-              "description": "Share of that panel's width, in thousandths, its left column takes. Written when the border between its columns is moved (Shift+Left/Right, Ctrl+H/L, or a drag); `=` removes it. Unset: the left column takes the width its contents need, at most 60 %."
+              "description": "Share of that panel's width, in thousandths, its left column takes. Only read and written with panel_size = \"fixed\". Written when the border between its columns is moved (Shift+Left/Right, Ctrl+H/L, or a drag); `=` removes it. Unset: the left column takes the width its contents need, at most 60 %."
             }
           },
           "additionalProperties": false

@@ -20,6 +20,7 @@ mod external;
 mod keybind;
 mod panic_guard;
 mod paths;
+mod pointer;
 mod popup;
 mod recents;
 mod selection;
@@ -473,6 +474,11 @@ pub fn run() -> Result<()> {
     // events from a previous generation that are still in the channel
     // when a new bg run starts (e.g. after a config refresh or cd).
     let mut bg_generation: u64 = 0;
+    // Sizes of the panel under the graph, shared by every iteration: with
+    // `panel_size = "auto"` a resize is not saved, and must outlive the
+    // `Ret::Refresh` rebuilds (config close, watcher, cd) until gitoui quits.
+    let live_panel_height = Rc::new(std::cell::Cell::new(None));
+    let live_panel_left_width = Rc::new(std::cell::Cell::new(None));
 
     let ret = loop {
         // Detect any change between iterations that means the bg
@@ -663,8 +669,12 @@ pub fn run() -> Result<()> {
             .unwrap_or_else(|| git_default_branch.clone());
         let diff_mode = ui_config.common.diff_mode;
         let detail_panel = ui_config.detail.panel;
-        let panel_height = ui_config.detail.height_permille;
-        let panel_left_width = ui_config.detail.left_width_permille;
+        // `fixed`: the config file holds the size, read it back. `auto`: keep
+        // the session's (none at launch).
+        if ui_config.detail.panel_size == config::PanelSize::Fixed {
+            live_panel_height.set(ui_config.detail.height_permille);
+            live_panel_left_width.set(ui_config.detail.left_width_permille);
+        }
         let mut ctx = Rc::new(app::AppContext {
             keybind,
             core_config,
@@ -695,8 +705,8 @@ pub fn run() -> Result<()> {
             ),
             live_diff_mode: Rc::new(std::cell::Cell::new(diff_mode)),
             live_detail_panel: Rc::new(std::cell::Cell::new(detail_panel)),
-            live_panel_height: Rc::new(std::cell::Cell::new(panel_height)),
-            live_panel_left_width: Rc::new(std::cell::Cell::new(panel_left_width)),
+            live_panel_height: live_panel_height.clone(),
+            live_panel_left_width: live_panel_left_width.clone(),
         });
 
         // If we were launched from a sub-directory of a repo, jump up to
@@ -1844,6 +1854,8 @@ pub fn run() -> Result<()> {
         // leave the user's terminal stuck in enhanced-keys mode after
         // gitoui exits. Best-effort; terminals that ignored the push will
         // also ignore the pop.
+        // A resize arrow left over a panel border goes back to normal.
+        pointer::set(pointer::Shape::Default);
         let _ = ratatui::crossterm::execute!(
             std::io::stdout(),
             ratatui::crossterm::event::PopKeyboardEnhancementFlags,
