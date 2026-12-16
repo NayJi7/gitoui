@@ -80,6 +80,13 @@ back to disk when the user flips them.
 | Key     | Type / default                   | Effect                                                                                                                  |
 |---------|----------------------------------|-------------------------------------------------------------------------------------------------------------------------|
 | `panel` | `diff` / `actions` (default `diff`) | Right half of the commit detail: the diff of the selected file, or the Git Actions. `Tab` switches and saves the choice here. |
+| `height` | int / `20` | Rows the panel under the graph (commit detail, uncommitted changes) takes at least, when it was not resized. It grows to 60% of the view on a tall terminal. |
+| `height_permille` | 1-1000 / unset | Share of the view, in thousandths, the panel under the graph takes once you resized it (`Shift`+`↑`/`↓`, `Ctrl`+`k`/`j`, or a drag of its top border); `=` removes it. Thousandths keep the proportions when the terminal changes size. |
+| `left_width_permille` | 1-1000 / unset | Share of that panel, in thousandths, its left column takes once you moved the border between its columns (`Shift`+`←`/`→`, `Ctrl`+`h`/`l`, or a drag); `=` removes it. Unset: beside a diff the left column takes the width its contents need (at most 60%), beside the Git Actions 60%. |
+
+The panel always leaves the graph 3 commits and keeps 7 rows itself; its left
+column keeps 35 columns and the right one 25. In a terminal too small for
+both, the automatic size is used, whatever the file says.
 
 ## `[ui.list]`
 

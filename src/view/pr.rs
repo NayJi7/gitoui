@@ -185,6 +185,15 @@ pub struct PullRequestsView<'a> {
     expanded_check_groups: rustc_hash::FxHashSet<String>,
     files_scroll: usize,
     files_hovered: usize,
+    references_scroll: usize,
+    references_hovered: usize,
+    /// GitHub timeline of each opened PR, fetched with its detail. Its
+    /// cross-referenced events are the issues and PRs that mention it.
+    timeline_cache: FxHashMap<u64, Vec<crate::github::issue::TimelineEvent>>,
+    loading_timeline_for: Option<u64>,
+    /// State of the issues fetched for the `#N` resolver, shown in the
+    /// References tab.
+    mention_issue_states: FxHashMap<u64, crate::github::issue::IssueState>,
     /// Active draft when `mode == Mode::Compose`. Lazily built on
     /// `start_compose_pr` from the current local HEAD; cleared on
     /// cancel or successful submission.
@@ -398,6 +407,10 @@ enum Tab {
     Commits,
     Checks,
     Files,
+    /// Issues and PRs this PR mentions (body, comments, commit
+    /// subjects) and the ones that mention it (timeline
+    /// cross-references). Same rows as the Issues view's tab.
+    References,
 }
 
 /// State of an inline comment composer (new top-level comment, reply
@@ -471,8 +484,14 @@ impl CommentEditorKind {
 }
 
 impl Tab {
-    fn all() -> [Tab; 4] {
-        [Tab::Conversation, Tab::Commits, Tab::Checks, Tab::Files]
+    fn all() -> [Tab; 5] {
+        [
+            Tab::Conversation,
+            Tab::Commits,
+            Tab::Checks,
+            Tab::Files,
+            Tab::References,
+        ]
     }
 
     fn label(self) -> &'static str {
@@ -481,6 +500,7 @@ impl Tab {
             Tab::Commits => "Commits",
             Tab::Checks => "Checks",
             Tab::Files => "Files",
+            Tab::References => "References",
         }
     }
 
@@ -490,6 +510,7 @@ impl Tab {
             Tab::Commits => 1,
             Tab::Checks => 2,
             Tab::Files => 3,
+            Tab::References => 4,
         }
     }
 
@@ -773,6 +794,11 @@ impl<'a> PullRequestsView<'a> {
             expanded_check_groups: rustc_hash::FxHashSet::default(),
             files_scroll: 0,
             files_hovered: 0,
+            references_scroll: 0,
+            references_hovered: 0,
+            timeline_cache: FxHashMap::default(),
+            loading_timeline_for: None,
+            mention_issue_states: FxHashMap::default(),
             compose: None,
             compose_field_rects: Vec::new(),
             branch_picker: None,
@@ -926,16 +952,25 @@ impl<'a> PullRequestsView<'a> {
         let coords = self.coords.clone();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let issues: Vec<(u64, String)> = crate::github::issue::list_issues(&token, &coords)
-                .map(|v| v.into_iter().map(|i| (i.number, i.title)).collect())
-                .unwrap_or_default();
+            let issues: Vec<(u64, String, crate::github::issue::IssueState)> =
+                crate::github::issue::list_issues(&token, &coords)
+                    .map(|v| {
+                        v.into_iter()
+                            .map(|i| (i.number, i.title, i.state))
+                            .collect()
+                    })
+                    .unwrap_or_default();
             tx.send(AppEvent::PrMentionIssuesFetched { issues });
         });
     }
 
-    pub fn on_mention_issues_fetched(&mut self, issues: Vec<(u64, String)>) {
-        self.mention_issue_numbers = issues.iter().map(|(n, _)| *n).collect();
-        self.mention_issue_titles = issues.into_iter().collect();
+    pub fn on_mention_issues_fetched(
+        &mut self,
+        issues: Vec<(u64, String, crate::github::issue::IssueState)>,
+    ) {
+        self.mention_issue_numbers = issues.iter().map(|(n, _, _)| *n).collect();
+        self.mention_issue_states = issues.iter().map(|(n, _, st)| (*n, *st)).collect();
+        self.mention_issue_titles = issues.into_iter().map(|(n, t, _)| (n, t)).collect();
     }
 
     fn mention_universe(&self) -> Vec<crate::view::issue::MentionItem> {
@@ -1401,6 +1436,8 @@ impl<'a> PullRequestsView<'a> {
                     vec![scoped(&["pr", "conversation"], "new_comment", "comment")];
                 if matches!(self.active_tab, Tab::Commits | Tab::Files) {
                     p.push("↵:view diff".into());
+                } else if matches!(self.active_tab, Tab::References) {
+                    p.push("↵:open".into());
                 }
                 p.push(scoped(&["pr"], "approve", "approve"));
                 p.push(scoped(&["pr"], "request_changes", "request changes"));
@@ -1457,6 +1494,8 @@ impl<'a> PullRequestsView<'a> {
         self.checks_hovered = 0;
         self.files_scroll = 0;
         self.files_hovered = 0;
+        self.references_scroll = 0;
+        self.references_hovered = 0;
         self.spawn_mention_issue_numbers_fetch();
         if self.detail_cache.contains_key(&number) {
             return;
@@ -1482,6 +1521,36 @@ impl<'a> PullRequestsView<'a> {
             let result = crate::github::pr::fetch_pull_request_detail(&token, &coords, number);
             tx.send(AppEvent::PullRequestDetailFetched { number, result });
         });
+        self.spawn_timeline_fetch(number);
+    }
+
+    /// Background fetch of the PR's GitHub timeline (the issues
+    /// endpoint serves PRs too) for the References tab. Runs with
+    /// every detail fetch so a reload refreshes both.
+    fn spawn_timeline_fetch(&mut self, number: u64) {
+        self.loading_timeline_for = Some(number);
+        let token = self.token.clone();
+        let coords = self.coords.clone();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let result = crate::github::issue::list_issue_timeline(&token, &coords, number);
+            tx.send(AppEvent::PrTimelineFetched { number, result });
+        });
+    }
+
+    pub fn on_timeline_fetched(
+        &mut self,
+        number: u64,
+        result: Result<Vec<crate::github::issue::TimelineEvent>, String>,
+    ) {
+        if self.loading_timeline_for == Some(number) {
+            self.loading_timeline_for = None;
+        }
+        // A failed timeline only costs the backward references: the
+        // tab still lists what the PR itself mentions.
+        if let Ok(events) = result {
+            self.timeline_cache.insert(number, events);
+        }
     }
 
     /// Reload the PR list AND, when we're sitting in Detail mode, refresh
@@ -1904,7 +1973,93 @@ impl<'a> PullRequestsView<'a> {
                 });
             }
             Tab::Checks => self.activate_checks_row(),
+            Tab::References => self.follow_selected_reference(),
             _ => {}
+        }
+    }
+
+    /// Issues and PRs linked to the opened PR, both directions:
+    /// forward (its body, comments or commit subjects mention `#N`)
+    /// and backward (`#N` mentions it, from the timeline's
+    /// cross-referenced events). Deduplicated, newest number first.
+    /// Numbers that are neither a known PR nor a known issue are left
+    /// out, like in the Issues view.
+    fn collect_references(&self) -> Vec<crate::view::issue::ReferenceRow> {
+        use crate::view::issue::{
+            extract_hash_refs, issue_state_label, pr_state_label, RefDirection, ReferenceRow,
+        };
+        let Some(detail) = self.opened_detail() else {
+            return Vec::new();
+        };
+        let number = detail.number;
+        let mut seen: rustc_hash::FxHashSet<u64> = rustc_hash::FxHashSet::default();
+        let mut out: Vec<ReferenceRow> = Vec::new();
+        let mut push = |out: &mut Vec<ReferenceRow>, n: u64, title: Option<String>, dir| {
+            if n == number || !seen.insert(n) {
+                return;
+            }
+            if let Some(pr) = self.items.iter().find(|p| p.number == n) {
+                out.push(ReferenceRow {
+                    number: n,
+                    title: title.unwrap_or_else(|| pr.title.clone()),
+                    is_pr: true,
+                    state_label: pr_state_label(pr.state),
+                    direction: dir,
+                });
+            } else if let Some(t) = self.mention_issue_titles.get(&n) {
+                out.push(ReferenceRow {
+                    number: n,
+                    title: title.unwrap_or_else(|| t.clone()),
+                    is_pr: false,
+                    state_label: self
+                        .mention_issue_states
+                        .get(&n)
+                        .map(|st| issue_state_label(*st))
+                        .unwrap_or_else(|| "?".into()),
+                    direction: dir,
+                });
+            }
+        };
+
+        let mut hay = String::new();
+        hay.push_str(&detail.body);
+        hay.push('\n');
+        for c in &detail.conversation {
+            hay.push_str(&c.body);
+            hay.push('\n');
+        }
+        for c in &detail.commit_list {
+            hay.push_str(&c.subject);
+            hay.push('\n');
+        }
+        for n in extract_hash_refs(&hay) {
+            push(&mut out, n, None, RefDirection::Forward);
+        }
+        if let Some(events) = self.timeline_cache.get(&number) {
+            for ev in events {
+                if let crate::github::issue::TimelineKind::CrossReferenced {
+                    issue_number: Some(n),
+                    title,
+                } = &ev.kind
+                {
+                    push(&mut out, *n, title.clone(), RefDirection::Backward);
+                }
+            }
+        }
+        out.sort_by_key(|r| std::cmp::Reverse(r.number));
+        out
+    }
+
+    fn opened_references_len(&self) -> usize {
+        self.collect_references().len()
+    }
+
+    /// Enter / click on a References row: PRs open in place, issues
+    /// in the Issues view.
+    fn follow_selected_reference(&mut self) {
+        let refs = self.collect_references();
+        if let Some(r) = refs.get(self.references_hovered) {
+            self.follow_reference(r.number, r.is_pr);
         }
     }
 
@@ -1966,6 +2121,10 @@ impl<'a> PullRequestsView<'a> {
                 let max = self.opened_files_len().saturating_sub(1);
                 self.files_hovered = adjust_index(self.files_hovered, delta, max);
             }
+            Tab::References => {
+                let max = self.opened_references_len().saturating_sub(1);
+                self.references_hovered = adjust_index(self.references_hovered, delta, max);
+            }
         }
     }
 
@@ -1980,6 +2139,9 @@ impl<'a> PullRequestsView<'a> {
             Tab::Commits => self.commits_scroll = adjust_scroll(self.commits_scroll, delta),
             Tab::Checks => self.checks_scroll = adjust_scroll(self.checks_scroll, delta),
             Tab::Files => self.files_scroll = adjust_scroll(self.files_scroll, delta),
+            Tab::References => {
+                self.references_scroll = adjust_scroll(self.references_scroll, delta)
+            }
         }
     }
 
@@ -2002,6 +2164,10 @@ impl<'a> PullRequestsView<'a> {
                 self.files_hovered = 0;
                 self.files_scroll = 0;
             }
+            Tab::References => {
+                self.references_hovered = 0;
+                self.references_scroll = 0;
+            }
         }
     }
 
@@ -2014,6 +2180,9 @@ impl<'a> PullRequestsView<'a> {
             Tab::Commits => self.commits_hovered = self.opened_commits_len().saturating_sub(1),
             Tab::Checks => self.checks_hovered = self.opened_checks_len().saturating_sub(1),
             Tab::Files => self.files_hovered = self.opened_files_len().saturating_sub(1),
+            Tab::References => {
+                self.references_hovered = self.opened_references_len().saturating_sub(1)
+            }
         }
     }
 
@@ -3774,7 +3943,10 @@ impl<'a> PullRequestsView<'a> {
                     if rect_contains(Some(area), col, row) {
                         if let Some(idx) = self.row_at_tab(row, area) {
                             self.set_tab_hovered(idx);
-                            if matches!(self.active_tab, Tab::Commits | Tab::Files) {
+                            if matches!(
+                                self.active_tab,
+                                Tab::Commits | Tab::Files | Tab::References
+                            ) {
                                 self.enter_drilldown();
                             } else if matches!(self.active_tab, Tab::Checks) {
                                 self.activate_checks_row();
@@ -4020,6 +4192,7 @@ impl<'a> PullRequestsView<'a> {
             Tab::Commits => self.commits_scroll,
             Tab::Checks => self.checks_scroll,
             Tab::Files => self.files_scroll,
+            Tab::References => self.references_scroll,
             Tab::Conversation => return None,
         };
         let idx = scroll + visible_row;
@@ -4027,6 +4200,7 @@ impl<'a> PullRequestsView<'a> {
             Tab::Commits => self.opened_commits_len(),
             Tab::Checks => self.opened_checks_len(),
             Tab::Files => self.opened_files_len(),
+            Tab::References => self.opened_references_len(),
             Tab::Conversation => 0,
         };
         if idx < max {
@@ -4041,6 +4215,7 @@ impl<'a> PullRequestsView<'a> {
             Tab::Commits => self.commits_hovered = idx,
             Tab::Checks => self.checks_hovered = idx,
             Tab::Files => self.files_hovered = idx,
+            Tab::References => self.references_hovered = idx,
             // Conversation tab uses its own per-comment hit-test rather
             // than row-indexed list addressing, see `row_at_tab`.
             Tab::Conversation => self.conversation_selected = idx,
@@ -4776,6 +4951,7 @@ impl<'a> PullRequestsView<'a> {
             Tab::Commits => self.render_tab_commits(f, tab_content_area, detail),
             Tab::Checks => self.render_tab_checks(f, tab_content_area, detail),
             Tab::Files => self.render_tab_files(f, tab_content_area, detail),
+            Tab::References => self.render_tab_references(f, tab_content_area),
         }
 
         // Reaction picker is the last thing drawn so it sits on top
@@ -5905,12 +6081,14 @@ impl<'a> PullRequestsView<'a> {
         // Per-tab counts only show once the PR detail has loaded
         // displaying `Conversation 0  Commits 0  ...` during the
         // fetch would falsely advertise empty tabs.
-        let counts: Option<[usize; 4]> = detail.as_ref().map(|d| {
+        let references = self.opened_references_len();
+        let counts: Option<[usize; 5]> = detail.as_ref().map(|d| {
             [
                 d.conversation.len(),
                 d.commit_list.len(),
                 d.check_runs.len(),
                 d.files.len(),
+                references,
             ]
         });
 
@@ -6542,6 +6720,59 @@ impl<'a> PullRequestsView<'a> {
                 bg,
             ));
         }
+    }
+
+    fn render_tab_references(&mut self, f: &mut Frame, area: Rect) {
+        let theme = &self.ctx.color_theme;
+        let refs = self.collect_references();
+        if refs.is_empty() {
+            let label = if self.loading_timeline_for == self.opened_number() {
+                "  Loading references…"
+            } else {
+                "  No references, write `#N` in a comment to link an issue or PR."
+            };
+            let p = Paragraph::new(Span::styled(
+                label,
+                Style::default().fg(theme.detail_label_fg),
+            ))
+            .wrap(ratatui::widgets::Wrap { trim: false });
+            f.render_widget(p, area);
+            return;
+        }
+        if self.references_hovered >= refs.len() {
+            self.references_hovered = refs.len() - 1;
+        }
+        // Anchor scroll so the hovered row stays in view.
+        let visible = area.height as usize;
+        if self.references_hovered >= self.references_scroll + visible {
+            self.references_scroll = self.references_hovered + 1 - visible;
+        } else if self.references_hovered < self.references_scroll {
+            self.references_scroll = self.references_hovered;
+        }
+        self.references_scroll = self
+            .references_scroll
+            .min(refs.len().saturating_sub(visible));
+        let max_num_w = refs
+            .iter()
+            .map(|r| r.number.to_string().len())
+            .max()
+            .unwrap_or(1);
+        let lines: Vec<Line<'static>> = refs
+            .iter()
+            .enumerate()
+            .skip(self.references_scroll)
+            .take(visible)
+            .map(|(i, r)| {
+                crate::view::issue::reference_line(
+                    theme,
+                    r,
+                    i == self.references_hovered,
+                    max_num_w,
+                    area.width,
+                )
+            })
+            .collect();
+        f.render_widget(Paragraph::new(lines), area);
     }
 
     fn render_tab_checks(&mut self, f: &mut Frame, area: Rect, detail: &PullRequestDetail) {

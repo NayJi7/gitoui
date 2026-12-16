@@ -61,6 +61,43 @@ fn lit(key: &str, action: &'static str) -> Shortcut {
     }
 }
 
+/// The keys and the mouse that resize the panel under the graph, for the
+/// sections of the views that have it.
+fn panel_size(kb: &KeyBinds) -> Vec<Shortcut> {
+    // Every key: the arrows and the letters both ship bound.
+    // Arrows as symbols, so the keys fit the key column.
+    let all = |event: UserEvent, action: &'static str| Shortcut {
+        key: kb
+            .keys_for_event(event)
+            .iter()
+            .map(|k| {
+                k.replace("Up", "↑")
+                    .replace("Down", "↓")
+                    .replace("Left", "←")
+                    .replace("Right", "→")
+            })
+            .collect::<Vec<_>>()
+            .join(" / "),
+        action,
+    };
+    vec![
+        lit("", ""),
+        lit("Panel size", "(kept in the config file)"),
+        all(UserEvent::ResizeUp, "Make the panel taller"),
+        all(UserEvent::ResizeDown, "Make the panel shorter"),
+        all(
+            UserEvent::ResizeLeft,
+            "Move the border between its columns left",
+        ),
+        all(
+            UserEvent::ResizeRight,
+            "Move the border between its columns right",
+        ),
+        all(UserEvent::ResizeReset, "Back to the automatic size"),
+        lit("Drag a border", "Resize with the mouse"),
+    ]
+}
+
 #[derive(Debug)]
 pub struct HelpView<'a> {
     before: View<'a>,
@@ -719,7 +756,10 @@ fn sections(kb: &KeyBinds) -> Vec<HelpSection> {
                 lit("Copy", ""),
                 sg(kb, UserEvent::FullCopy, "Copy commit message"),
                 sg(kb, UserEvent::ShortCopy, "Copy commit hash"),
-            ],
+            ]
+            .into_iter()
+            .chain(panel_size(kb))
+            .collect(),
         },
         HelpSection {
             title: "Refs",
@@ -818,7 +858,10 @@ fn sections(kb: &KeyBinds) -> Vec<HelpSection> {
                     UserEvent::FileHistory,
                     "File history of the focused file",
                 ),
-            ],
+            ]
+            .into_iter()
+            .chain(panel_size(kb))
+            .collect(),
         },
         HelpSection {
             title: "Diff",
@@ -1008,9 +1051,12 @@ fn sections(kb: &KeyBinds) -> Vec<HelpSection> {
                 lit("Detail", ""),
                 lit(
                     "Left / Right",
-                    "Switch tab (Conversation / Files / Commits / References)",
+                    "Switch tab (Conversation / Commits / Checks / Files / References)",
                 ),
-                lit("↵", "Drill into focused file or commit row"),
+                lit(
+                    "↵",
+                    "Open the focused commit, file, check or reference (Conversation: first #N ref)",
+                ),
                 lit("Esc", "Back to the list, then close"),
                 ss(kb, &["pr"], "reload", "Reload PR"),
                 ss(kb, &["pr"], "open_in_browser", "Open PR in browser"),

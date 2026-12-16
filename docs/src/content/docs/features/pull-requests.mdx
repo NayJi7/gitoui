@@ -31,8 +31,8 @@ GitHub Auth section.
 
 ## PR detail
 
-Four tabs across the top: **Conversation**, **Commits**, **Checks**,
-**Files**. Switch with `← / →`. The right edge of the tab bar shows
+Five tabs across the top: **Conversation**, **Commits**, **Checks**,
+**Files**, **References**. Switch with `← / →`. The right edge of the tab bar shows
 state-action shortcuts (`Ctrl+X close`, `Ctrl+D to draft`, etc.) that
 follow the current PR state.
 
@@ -110,6 +110,20 @@ status at a glance.
 | `↑↓ / j / k` | Move through workflow headers and (when expanded) their check rows. |
 | `Enter` / click on a header | Expand / collapse the workflow group.                |
 | `Enter` / click on a check row | Open the **"Open on GitHub"** dialog, log streaming isn't local, the dialog confirms and `o` jumps to the run URL in your browser. |
+
+</TabItem>
+
+<TabItem label="References">
+
+The issues and PRs linked to this PR, in both directions: `→ refs` for
+the `#N` that its description, comments or commit subjects mention, and
+`← ref'd` for the issues and PRs that mention it. Same rows as the
+Issues view's References tab.
+
+| Press        | Action                                                     |
+|--------------|------------------------------------------------------------|
+| `↑↓ / j / k` | Move through the references.                               |
+| `Enter` / click | Open the reference: a PR opens in place, an issue in the Issues view. |
 
 </TabItem>
 
