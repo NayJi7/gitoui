@@ -7227,8 +7227,9 @@ pub(crate) fn paint_login_avatar(
     let Some(prepared) = manager.prepared_image_login(login, 1, is_selected) else {
         return false;
     };
+    let cells = manager.cells_at(prepared, screen_x, screen_y);
     let buf = f.buffer_mut();
-    for (dx, cell) in prepared.cells().iter().take(2).enumerate() {
+    for (dx, cell) in cells.iter().take(2).enumerate() {
         let x = screen_x + dx as u16;
         if x >= buf.area().right() || screen_y >= buf.area().bottom() {
             break;

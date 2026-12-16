@@ -499,7 +499,8 @@ impl CommitDetail<'_> {
             self.ctx.color_theme.bg,
         );
         if let Some(prepared) = avatar_manager.prepared_image(&self.commit.author_email, 1, false) {
-            for (x, image_cell) in prepared.cells().iter().enumerate() {
+            let cells = avatar_manager.cells_at(prepared, area.left() + 1, area.top());
+            for (x, image_cell) in cells.iter().enumerate() {
                 let cell = &mut buf[(area.left() + x as u16 + 1, area.top())];
                 cell.set_symbol(image_cell.symbol());
                 cell.set_style(image_cell.style());

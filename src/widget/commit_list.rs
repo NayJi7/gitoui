@@ -385,6 +385,9 @@ pub struct CommitListState<'a> {
     // Set to true when all visible commits have their avatars prepared; cleared on
     // scroll/resize so `ensure_visible_avatars_uploaded` can skip its iteration.
     avatars_fully_prepared: bool,
+    /// The screen cells the list placed an avatar on last: the ones it no
+    /// longer draws on (scroll, the author column moved) are evicted.
+    avatar_cells: Vec<(u16, u16)>,
 }
 
 impl<'a> CommitListState<'a> {
@@ -450,6 +453,7 @@ impl<'a> CommitListState<'a> {
             avatar_stable_key: None,
             avatar_prev_selected: None,
             avatars_fully_prepared: false,
+            avatar_cells: Vec::new(),
         }
     }
 
@@ -2667,6 +2671,10 @@ impl CommitList<'_> {
         if !avatars_enabled || max_width < AVATAR_MIN_ROOM {
             state.avatar_stable_key = None;
             state.avatar_prev_selected = None;
+            if !state.avatar_cells.is_empty() {
+                let cells = std::mem::take(&mut state.avatar_cells);
+                self.ctx.avatar_manager.lock().unwrap().evict_at(&cells);
+            }
             return;
         }
 
@@ -2726,6 +2734,7 @@ impl CommitList<'_> {
         if stable_matches && !selected_matches {
             let old_selected = state.avatar_prev_selected;
             let _clear_cell = self.ctx.image_protocol.clear_cell();
+            let mut newly_drawn = Vec::new();
             for (i, (_, commit_info)) in self.rendering_commit_info_iter(state).enumerate() {
                 if commit_info.is_uncommitted {
                     continue;
@@ -2746,7 +2755,9 @@ impl CommitList<'_> {
                         .or_else(|| avatar_manager.prepared_image(email.as_str(), 1, false));
                     let y = area.top() + i as u16;
                     if let Some(prepared) = prepared {
-                        for (x, image_cell) in prepared.cells().iter().enumerate() {
+                        let cells = avatar_manager.cells_at(prepared, area.left() + 1, y);
+                        newly_drawn.push((area.left() + 1, y));
+                        for (x, image_cell) in cells.iter().enumerate() {
                             let cell = &mut buf[(area.left() + x as u16 + 1, y)];
                             cell.set_symbol(image_cell.symbol());
                             cell.set_style(image_cell.style().bg(self.ctx.color_theme.bg));
@@ -2776,12 +2787,18 @@ impl CommitList<'_> {
                     }
                 }
             }
+            for cell in newly_drawn {
+                if !state.avatar_cells.contains(&cell) {
+                    state.avatar_cells.push(cell);
+                }
+            }
             state.avatar_prev_selected = Some(state.selected);
             return;
         }
 
         // --- FULL RENDER PATH: offset/height/area/loading changed ---
         let clear_cell = self.ctx.image_protocol.clear_cell();
+        let mut avatar_cells = Vec::new();
         for (i, (_, commit_info)) in self.rendering_commit_info_iter(state).enumerate() {
             let y = area.top() + i as u16;
             if commit_info.is_uncommitted {
@@ -2811,7 +2828,9 @@ impl CommitList<'_> {
                 .prepared_image(email.as_str(), 1, is_selected)
                 .or_else(|| avatar_manager.prepared_image(email.as_str(), 1, false));
             if let Some(prepared) = prepared {
-                for (x, image_cell) in prepared.cells().iter().enumerate() {
+                let cells = avatar_manager.cells_at(prepared, area.left() + 1, y);
+                avatar_cells.push((area.left() + 1, y));
+                for (x, image_cell) in cells.iter().enumerate() {
                     let cell = &mut buf[(area.left() + x as u16 + 1, y)];
                     cell.set_symbol(image_cell.symbol());
                     cell.set_style(image_cell.style().bg(self.ctx.color_theme.bg));
@@ -2826,6 +2845,15 @@ impl CommitList<'_> {
                 }
             }
         }
+        // The cells drawn on before and not any more keep a placement.
+        let gone: Vec<(u16, u16)> = state
+            .avatar_cells
+            .iter()
+            .filter(|cell| !avatar_cells.contains(cell))
+            .copied()
+            .collect();
+        avatar_manager.evict_at(&gone);
+        state.avatar_cells = avatar_cells;
         state.avatar_stable_key = Some(stable_key);
         state.avatar_prev_selected = Some(state.selected);
     }

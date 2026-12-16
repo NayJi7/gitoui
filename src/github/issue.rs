@@ -305,10 +305,27 @@ struct ApiIssue {
     reactions: Option<ApiReactions>,
 }
 
+/// A GitHub account as the API sends it: its avatar URL is kept for the
+/// avatars (see `avatar::remember_avatar_url`), the rest only needs the login.
 #[derive(Deserialize, Clone)]
-struct ApiUser {
+struct RawUser {
     #[serde(default)]
     login: String,
+    #[serde(default)]
+    avatar_url: String,
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(from = "RawUser")]
+struct ApiUser {
+    login: String,
+}
+
+impl From<RawUser> for ApiUser {
+    fn from(raw: RawUser) -> Self {
+        crate::avatar::remember_avatar_url(&raw.login, &raw.avatar_url);
+        Self { login: raw.login }
+    }
 }
 
 #[derive(Deserialize, Clone)]
