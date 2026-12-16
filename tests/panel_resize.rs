@@ -438,3 +438,32 @@ fn a_terminal_without_pointer_shapes_gets_none() {
     std::thread::sleep(Duration::from_millis(500));
     assert!(t.pointer_shapes().is_empty(), "{:?}", t.pointer_shapes());
 }
+
+#[test]
+fn right_and_left_walk_from_the_uncommitted_changes_to_the_commits() {
+    let (_dir, repo, home) = setup();
+    let t = Tui::start(&repo, &home, 40, 120);
+    let (x, y) = t.find("Uncommitted Changes").unwrap();
+    t.click(x, y);
+    t.wait_for("the uncommitted changes", |t| {
+        t.find("Uncommitted Details").is_some()
+    });
+    // Right: the commit below, the latest one.
+    t.send(b"\x1b[C");
+    t.wait_for("the latest commit", |t| {
+        t.find("Message: commit number 29").is_some()
+    });
+    // Right again walks on, left comes back up to the uncommitted changes.
+    t.send(b"\x1b[C");
+    t.wait_for("the commit before", |t| {
+        t.find("Message: commit number 28").is_some()
+    });
+    t.send(b"\x1b[D");
+    t.wait_for("the latest commit again", |t| {
+        t.find("Message: commit number 29").is_some()
+    });
+    t.send(b"\x1b[D");
+    t.wait_for("the uncommitted changes again", |t| {
+        t.find("Uncommitted Details").is_some()
+    });
+}

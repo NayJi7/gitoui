@@ -814,11 +814,8 @@ fn sections(kb: &KeyBinds) -> Vec<HelpSection> {
             intro: Some("Opens with ↵ on the top row of the commit list (`(uncommitted)`)."),
             shortcuts: vec![
                 lit("Esc", "Back to commit list"),
-                lit("Up / Down", "Navigate files within the active section"),
-                lit(
-                    "Left / Right",
-                    "Switch section (Unstaged / Staged / Untracked)",
-                ),
+                lit("Up / Down", "Navigate files (Staged, Unstaged, Untracked)"),
+                lit("Right", "Open the commit below (the latest one)"),
                 lit("↵", "Open diff of the focused file"),
                 sg(kb, UserEvent::Refresh, "Refresh file lists"),
                 lit("", ""),

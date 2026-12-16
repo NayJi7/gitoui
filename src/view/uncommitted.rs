@@ -93,20 +93,21 @@ impl<'a> UncommittedView<'a> {
                     self.state.scroll_up();
                 }
             }
-            UserEvent::NavigateRight => {
-                self.state.switch_section_forward(
-                    self.staged.len(),
-                    self.unstaged.len(),
-                    self.untracked.len(),
-                );
+            // Like in a commit's details, the next keys walk through the
+            // commits: the uncommitted changes are the newest row, so only
+            // the older direction goes anywhere, to the commit below.
+            UserEvent::NavigateRight | UserEvent::SelectDown => {
+                if let Some(state) = self.commit_list_state.as_mut() {
+                    state.reveal_selection();
+                    for _ in 0..count.max(1) {
+                        state.select_next();
+                    }
+                    if !state.is_uncommitted_selected() {
+                        self.tx.send(AppEvent::OpenDetail);
+                    }
+                }
             }
-            UserEvent::NavigateLeft => {
-                self.state.switch_section_backward(
-                    self.staged.len(),
-                    self.unstaged.len(),
-                    self.untracked.len(),
-                );
-            }
+            UserEvent::NavigateLeft | UserEvent::SelectUp => {}
             UserEvent::Stage => {
                 if matches!(
                     self.state.section,

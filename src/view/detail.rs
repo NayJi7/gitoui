@@ -649,6 +649,11 @@ impl<'a> DetailView<'a> {
         let commit_list_state = self.as_mut_list_state();
         commit_list_state.reveal_selection();
         update_commit_list_state(commit_list_state);
+        // Newer than the newest commit: the uncommitted changes.
+        if commit_list_state.is_uncommitted_selected() {
+            self.tx.send(AppEvent::OpenUncommitted);
+            return;
+        }
         let selected = commit_list_state.selected_commit_hash().clone();
         let (commit, changes) = repository.commit_detail(&selected);
         let refs = repository.refs(&selected).into_iter().cloned().collect();
